@@ -1,0 +1,14 @@
+# Per-host settings and secrets (anchored: examples/ has its own overrides)
+/.env
+/compose.override.yaml
+/secrets/*
+!/secrets/README.md
+# Per-host Traefik dynamic configuration (see docs/operations.md)
+traefik/dynamic/*.local*
+
+# Editors and OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

@@ -1,0 +1,37 @@
+# Overlay: send every container's logs to Amazon CloudWatch Logs instead of
+# keeping them on the host. Retention is then the log group's retention
+# policy, set where the log group is created (Terraform, for instance).
+#
+# Turn it on in .env:
+#   COMPOSE_FILE=compose.yaml:overlays/logging-awslogs.yaml
+#   AWS_REGION=eu-central-1
+#   AWSLOGS_GROUP=/ingress/<host name>   (must exist; it is not created here)
+#
+# The Docker daemon, not the containers, sends the logs, using the instance
+# role: it needs logs:CreateLogStream and logs:PutLogEvents on the group.
+#
+# CrowdSec keeps working: Docker keeps a local, rotated copy of every
+# container's recent output ("dual logging", on by default since Docker 20.10),
+# and CrowdSec reads Traefik's access log from that through the Docker API.
+x-awslogs: &awslogs
+  driver: awslogs
+  options:
+    awslogs-region: ${AWS_REGION:?set AWS_REGION in .env}
+    awslogs-group: ${AWSLOGS_GROUP:?set AWSLOGS_GROUP in .env to an existing CloudWatch log group}
+    # One stream per container, named after it.
+    tag: "{{.Name}}"
+    # Never block a container on CloudWatch: drop lines past a 4 MB buffer.
+    mode: non-blocking
+    max-buffer-size: 4m
+
+services:
+  volume-init:
+    logging: *awslogs
+  traefik:
+    logging: *awslogs
+  crowdsec:
+    logging: *awslogs
+  socket-proxy-traefik:
+    logging: *awslogs
+  socket-proxy-crowdsec:
+    logging: *awslogs

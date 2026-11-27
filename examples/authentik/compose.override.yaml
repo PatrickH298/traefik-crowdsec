@@ -1,0 +1,58 @@
+# authentik behind the ingress stack.
+#
+# Merge this into authentik's own compose project: save it beside authentik's
+# compose file under the matching override name (docker-compose.override.yml
+# for docker-compose.yml, compose.override.yml for compose.yml), set the
+# variable below in authentik's .env, then `docker compose up -d`.
+#
+#   AUTHENTIK_HOST=auth.example.com
+#
+# Only the server joins the edge network. The worker and PostgreSQL stay on
+# the project's private network, where Traefik and other applications cannot
+# reach them.
+services:
+  server:
+    # Remove the published 9000/9443: everything goes through Traefik, so no
+    # one can reach authentik around CrowdSec, or forge X-Forwarded-For.
+    ports: !reset []
+    environment:
+      # Believe X-Forwarded-For from Traefik's addresses on the edge network
+      # only (compose.yaml of the ingress stack). authentik's default trusts
+      # every private range, which includes any other container on "edge".
+      AUTHENTIK_LISTEN__TRUSTED_PROXY_CIDRS: 172.30.255.2/32,fd27:5cba:a08c:1::2/128
+    networks:
+      default: {}
+      edge:
+        # A name for this server on the shared edge network that cannot clash
+        # with another project's "server".
+        aliases: [authentik]
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: edge
+      traefik.http.routers.authentik.rule: Host(`${AUTHENTIK_HOST:?set AUTHENTIK_HOST}`)
+      traefik.http.routers.authentik.service: authentik
+      traefik.http.services.authentik.loadbalancer.server.port: "9000"
+
+      # Forward authentication for other applications on this host (proxy
+      # provider in "forward auth (single application)" mode and the embedded
+      # outpost). An application opts in with
+      #   traefik.http.routers.<app>.middlewares=authentik@docker
+      # and needs its own router for the outpost path on its host:
+      #   Host(`app.example.com`) && PathPrefix(`/outpost.goauthentik.io/`)
+      # pointing at this service. Safe only because the ingress drops
+      # aliasing headers (X_authentik_username) and client X-Forwarded-*.
+      traefik.http.middlewares.authentik.forwardauth.address: http://authentik:9000/outpost.goauthentik.io/auth/traefik
+      traefik.http.middlewares.authentik.forwardauth.trustForwardHeader: "true"
+      # yamllint disable-line rule:line-length
+      traefik.http.middlewares.authentik.forwardauth.authResponseHeaders: X-authentik-username,X-authentik-groups,X-authentik-entitlements,X-authentik-email,X-authentik-name,X-authentik-uid,X-authentik-jwt,X-authentik-meta-jwks,X-authentik-meta-outpost,X-authentik-meta-provider,X-authentik-meta-app,X-authentik-meta-version
+
+      # Optional: let the ingress CrowdSec read authentik's own log and ban
+      # addresses that keep failing to sign in. Also set, in the ingress
+      # stack's .env, CROWDSEC_EXTRA_COLLECTIONS=firix/authentik (a community
+      # collection: read it on the CrowdSec hub before trusting it).
+      # crowdsec.enable: "true"
+      # crowdsec.labels.type: authentik
+
+networks:
+  edge:
+    external: true

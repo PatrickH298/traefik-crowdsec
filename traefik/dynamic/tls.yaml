@@ -1,0 +1,27 @@
+# TLS options. Traefik renders every file in this directory as a Go template
+# before parsing it, comments included, so never write template braces here.
+tls:
+  options:
+    # Mozilla "intermediate": TLS 1.2 and 1.3, forward-secret AEAD suites only.
+    default:
+      minVersion: VersionTLS12
+      # curvePreferences is left unset on purpose: Go's default list starts
+      # with the post-quantum hybrid X25519MLKEM768, which an explicit list
+      # would silently drop.
+      # Unknown or missing SNI gets no certificate at all, instead of Traefik's
+      # self-signed default one.
+      sniStrict: true
+      # TLS 1.2 only; TLS 1.3 suites are not configurable and are all strong.
+      cipherSuites:
+        - TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+        - TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
+        - TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
+        - TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+        - TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305
+        - TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305
+
+    # Opt in per router with the label
+    #   traefik.http.routers.<name>.tls.options=modern@file
+    modern:
+      minVersion: VersionTLS13
+      sniStrict: true
