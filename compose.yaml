@@ -158,6 +158,11 @@ services:
       TRAEFIK_EXPERIMENTAL_PLUGINS_CROWDSEC_MODULENAME: github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin
       # renovate: datasource=go depName=github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin
       TRAEFIK_EXPERIMENTAL_PLUGINS_CROWDSEC_VERSION: v1.8.2
+
+      # --- not static configuration ------------------------------------------
+      # Read by traefik/dynamic/mtls.yaml: one client-certificate TLS option
+      # per name, trusting traefik/client-ca/<name>.pem.
+      INGRESS_MTLS_CLIENT_CAS: ${MTLS_CLIENT_CAS:-}
     labels:
       # CrowdSec reads this container's logs as Traefik access logs.
       crowdsec.enable: "true"
@@ -213,6 +218,12 @@ services:
       - type: bind
         source: ./traefik/dynamic
         target: /etc/traefik/dynamic
+        read_only: true
+      # CA certificates for client-certificate (mTLS) endpoints; public data,
+      # one file per name in MTLS_CLIENT_CAS.
+      - type: bind
+        source: ./traefik/client-ca
+        target: /etc/traefik/client-ca
         read_only: true
 
   crowdsec:

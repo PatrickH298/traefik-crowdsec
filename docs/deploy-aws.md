@@ -17,6 +17,7 @@ and secrets sections are AWS-specific.
 | `.env` | Rendered by Terraform from non-secret variables (`ingress_env`), plus `DOCKER_GID` read on the host. |
 | Secrets | The wildcard overlay's Cloudflare token, from SSM Parameter Store (`cf_token_param`), fetched by the instance role at boot: never through Terraform variables or user data. None without the overlay. |
 | The host's own networks | Optional `compose.override.yaml`, kept per host in the Terraform repository and passed as `compose_override`; the template adds it to `COMPOSE_FILE`. |
+| CA certificates of mTLS endpoints | Optional `mtls_client_cas` (name => PEM, read with `file()`); the template writes them to `traefik/client-ca/` and sets `MTLS_CLIENT_CAS`. Public certificates: user data is fine. The CA keys never go near Terraform or the host. |
 | Applications | Their own repositories and tags, started after the ingress. |
 
 What it produces: TCP 80 and 443 answered by Traefik on IPv4 and IPv6, the
@@ -143,10 +144,10 @@ replace the instance on a schedule.
 
 Both with the wildcard overlay:
 
-| Host | `ingress_env` | `compose_override` | Applications |
-| --- | --- | --- | --- |
-| authentik | `COMPOSE_FILE=compose.yaml:overlays/acme-dns-cloudflare.yaml`, `ACME_DNS_DOMAIN`, and `CROWDSEC_EXTRA_COLLECTIONS=firix/authentik` if authentik's log is opted in | none: authentik is alone on `edge` | authentik, with [`examples/authentik/`](../examples/authentik/compose.override.yaml) |
-| ip-valet | same `COMPOSE_FILE`, `ACME_DNS_DOMAIN` | none needed | ip-valet, with [`examples/ip-valet/`](../examples/ip-valet/compose.override.yaml) |
+| Host | `ingress_env` | `compose_override` | `mtls_client_cas` | Applications |
+| --- | --- | --- | --- | --- |
+| authentik | `COMPOSE_FILE=compose.yaml:overlays/acme-dns-cloudflare.yaml`, `ACME_DNS_DOMAIN`, and `CROWDSEC_EXTRA_COLLECTIONS=firix/authentik` if authentik's log is opted in | none: authentik is alone on `edge` | none | authentik, with [`examples/authentik/`](../examples/authentik/compose.override.yaml) |
+| ip-valet | same `COMPOSE_FILE`, `ACME_DNS_DOMAIN` | none needed | `{ ipvalet = file(...) }`: the API is mTLS only | ip-valet, with [`examples/ip-valet/`](../examples/ip-valet/compose.override.yaml) |
 
 ip-valet's detection hosts (`v4.ip.example.com`, `v6.ip.example.com`) sit two
 labels below `example.com`, outside its wildcard: they get certificates of their

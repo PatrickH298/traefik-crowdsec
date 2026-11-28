@@ -103,6 +103,24 @@ Add them to a router with
 
 For TLS 1.3 only: `traefik.http.routers.<name>.tls.options=modern@file`.
 
+## Requiring a client certificate (mTLS)
+
+For an API whose callers are machines you issue certificates to, such as
+ip-valet's API, Traefik can refuse the TLS handshake to anyone without a
+certificate from the endpoint's own CA:
+
+```yaml
+    labels:
+      traefik.http.routers.myapi.tls.options: mtls-myapi@file
+```
+
+The ingress host needs `MTLS_CLIENT_CAS=myapi` in `.env` and the CA
+certificate in `traefik/client-ca/myapi.pem`. Everything above still applies
+behind the certificate, including CrowdSec and the WAF. Certificates cannot be
+revoked, so keep a per-client credential in the application too. Setup,
+issuing certificates and troubleshooting:
+[operations.md](operations.md#client-certificate-mtls-endpoints).
+
 Define your own middlewares as labels on your container; they are then
 `<name>@docker`. Example, redirecting `www` to the apex:
 

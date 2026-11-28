@@ -4,12 +4,14 @@
 # Brings the stack up with the whoami example behind it and checks behaviour,
 # not just that containers start: redirects, TLS policy, header stripping,
 # WAF blocking, IP bans, log acquisition, socket proxy allowlists, per-host
-# networks and the container hardening. It changes nothing in the repository
-# except a git-ignored test certificate, removed on exit.
+# networks, a client-certificate (mTLS) endpoint and the container hardening.
+# It changes nothing in the repository except git-ignored test certificates,
+# removed on exit.
 #
 # The stack is started with compose.override.example.yaml (an isolated
 # per-host network, with a second application on it) and ci/compose.test.yaml
-# (a network with a route out, to check Traefik's default route stays on edge).
+# (a network with a route out, to check Traefik's default route stays on edge),
+# and with MTLS_CLIENT_CAS=ci-test and a test CA in traefik/client-ca/.
 #
 # Needs Docker with compose, curl, openssl and jq. Run from anywhere:
 #   ci/smoke-test.sh
@@ -25,7 +27,10 @@ read -r -a ingress <<< "${INGRESS_COMPOSE:-docker compose -f compose.yaml -f com
 app=(docker compose -f examples/whoami/compose.yaml)
 host=whoami.test
 iso_host=isolated.test # served from the per-host network edge-example
+mtls_host=mtls.test    # requires a client certificate
 certdir=traefik/dynamic/ci-test.local
+client_ca=traefik/client-ca/ci-test.pem
+pki=$(mktemp -d) # test CA keys and client certificates, never in the repository
 failures=0
 
 log()  { printf '\n\033[1m== %s\033[0m\n' "$*"; }
@@ -43,8 +48,10 @@ check_not() { # check_not <description> <command...>: passes when the command fa
 c() {
   env -u HTTPS_PROXY -u https_proxy -u HTTP_PROXY -u http_proxy -u ALL_PROXY -u all_proxy \
     curl -sS --max-time 10 --resolve "$host:443:127.0.0.1" --resolve "$host:80:127.0.0.1" \
-    --resolve "$iso_host:443:127.0.0.1" --cacert "$certdir/cert.pem" "$@"
+    --resolve "$iso_host:443:127.0.0.1" --resolve "$mtls_host:443:127.0.0.1" \
+    --cacert "$certdir/cert.pem" "$@"
 }
+with_cert() { c --cert "$pki/$1.pem" --key "$pki/$1.key" "${@:2}"; } # with_cert <client> <curl args>
 status() { c -o /dev/null -w '%{http_code}' "$@" || true; }
 tls_alert() { # tls_alert <alert text> <openssl s_client options...>
   local want=$1 out; shift
@@ -62,18 +69,19 @@ cleanup() {
     "${ingress[@]}" logs --no-color --tail=80 || true
   fi
   if [ "${KEEP_RUNNING:-0}" != 1 ]; then
-    docker rm -f ci-isolated >/dev/null 2>&1 || true
+    docker rm -f ci-isolated ci-mtls >/dev/null 2>&1 || true
     WHOAMI_HOST=$host "${app[@]}" down --volumes --remove-orphans >/dev/null 2>&1 || true
     "${ingress[@]}" down --volumes --remove-orphans >/dev/null 2>&1 || true
   fi
-  rm -rf "$certdir"
+  rm -rf "$certdir" "$pki"
+  rm -f "$client_ca"
 }
 trap cleanup EXIT
 
-log "test certificate for $host and $iso_host (Let's Encrypt cannot issue for .test)"
+log "test server certificate (Let's Encrypt cannot issue for .test)"
 mkdir -p "$certdir"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
-  -subj "/CN=$host" -addext "subjectAltName=DNS:$host,DNS:$iso_host" \
+  -subj "/CN=$host" -addext "subjectAltName=DNS:$host,DNS:$iso_host,DNS:$mtls_host" \
   -keyout "$certdir/key.pem" -out "$certdir/cert.pem" 2>/dev/null
 chmod 0644 "$certdir/key.pem" # read by Traefik's uid in the container
 cat > "$certdir/certificate.yaml" <<'EOF'
@@ -82,6 +90,30 @@ tls:
     - certFile: /etc/traefik/dynamic/ci-test.local/cert.pem
       keyFile: /etc/traefik/dynamic/ci-test.local/key.pem
 EOF
+
+log "test CA and client certificates for the mTLS endpoint"
+# The same commands as docs/operations.md, shortened to one day.
+make_ca() { # make_ca <name>
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
+    -subj "/CN=$1" -addext "basicConstraints=critical,CA:TRUE,pathlen:0" \
+    -addext "keyUsage=critical,keyCertSign,cRLSign" \
+    -keyout "$pki/$1.key" -out "$pki/$1.pem" 2>/dev/null
+}
+issue() { # issue <ca> <client> <extendedKeyUsage>
+  openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$2" \
+    -keyout "$pki/$2.key" -out "$pki/$2.csr" 2>/dev/null
+  openssl x509 -req -in "$pki/$2.csr" -CA "$pki/$1.pem" -CAkey "$pki/$1.key" \
+    -set_serial "0x$(openssl rand -hex 16)" -days 1 -out "$pki/$2.pem" -extfile <(printf '%s\n' \
+      "basicConstraints=critical,CA:FALSE" "keyUsage=critical,digitalSignature" \
+      "extendedKeyUsage=$3") 2>/dev/null
+}
+make_ca ci-test-ca
+issue ci-test-ca worker clientAuth
+issue ci-test-ca server-only serverAuth # right CA, wrong usage
+make_ca rogue-ca
+issue rogue-ca rogue clientAuth
+install -m 0644 "$pki/ci-test-ca.pem" "$client_ca"
+export MTLS_CLIENT_CAS=ci-test
 
 log "start the stack"
 "${ingress[@]}" up -d --wait --wait-timeout 600
@@ -239,6 +271,43 @@ route_dev_addrs=$("${ingress[@]}" exec -T traefik ip addr show dev "${route_dev:
 check "Traefik's default route, and so its published ports, stays on edge (${default_route% })" \
   grep -q 'inet 172\.30\.255\.2/' <<< "$route_dev_addrs"
 docker rm -f ci-isolated >/dev/null
+
+log "mTLS-only endpoint (MTLS_CLIENT_CAS, traefik/dynamic/mtls.yaml)"
+docker run -d --name ci-mtls --network edge \
+  --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+  --label traefik.enable=true \
+  --label "traefik.http.routers.ci-mtls.rule=Host(\`$mtls_host\`)" \
+  --label traefik.http.routers.ci-mtls.tls.options=mtls-ci-test@file \
+  --label traefik.http.services.ci-mtls.loadbalancer.server.port=8080 \
+  "$whoami_image" --port 8080 >/dev/null
+cert_status() { with_cert "$1" -o /dev/null -w '%{http_code}' "${@:2}" || true; }
+for _ in $(seq 1 30); do
+  [ "$(cert_status worker "https://$mtls_host/")" = 200 ] && break
+  sleep 2
+done
+check "a certificate from the endpoint's CA is accepted" test "$(cert_status worker "https://$mtls_host/")" = 200
+# Each refusal must be the server's, for the right reason: the TLS alert it sends.
+alert_for() { # alert_for <alert> <curl args...>: the handshake ends with that alert
+  local want=$1 out; shift
+  out=$(c -o /dev/null "$@" 2>&1 || true)
+  grep -q "alert $want" <<< "$out"
+}
+check "no client certificate: refused (alert certificate required)" \
+  alert_for "certificate required" "https://$mtls_host/"
+check "a certificate from another CA: refused (alert unknown ca)" \
+  alert_for "unknown ca" --cert "$pki/rogue.pem" --key "$pki/rogue.key" "https://$mtls_host/"
+check "right CA but no clientAuth usage: refused (alert bad certificate)" \
+  alert_for "bad certificate" --cert "$pki/server-only.pem" --key "$pki/server-only.key" "https://$mtls_host/"
+check "TLS 1.2, even with a valid certificate: refused (alert protocol version)" \
+  alert_for "protocol version" --tls-max 1.2 --cert "$pki/worker.pem" --key "$pki/worker.key" "https://$mtls_host/"
+check "a session opened for another host cannot reach it (421: no domain fronting)" \
+  test "$(status -H "Host: $mtls_host" "https://$host/")" = 421
+check "CrowdSec still applies behind the certificate (/.env blocked)" \
+  test "$(cert_status worker "https://$mtls_host/.env")" = 403
+check_not "clients cannot forge the client-certificate headers" grep -qi forged <<< \
+  "$(with_cert worker "https://$mtls_host/" -H 'X-Forwarded-Tls-Client-Cert: forged' -H 'X-Forwarded-Tls-Client-Cert-Info: forged')"
+check "other hosts still need no client certificate" test "$(status "https://$host/")" = 200
+docker rm -f ci-mtls >/dev/null
 
 log "container hardening"
 for svc in traefik crowdsec socket-proxy-traefik socket-proxy-crowdsec; do

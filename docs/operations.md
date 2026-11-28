@@ -197,6 +197,100 @@ included: never write `{{` in them unless you mean it.
 Subdirectories are loaded too, but only watched at their top level: after
 changing a file inside one, `docker compose restart traefik`.
 
+**One broken file breaks them all.** Traefik loads the directory as a single
+configuration: if any file fails to parse, it rejects the whole directory,
+including the `crowdsec` and `edge` middlewares the entry points require, and
+at startup that leaves every router failing. After editing, check
+`docker compose logs traefik` for errors before you restart anything.
+
+## Client-certificate (mTLS) endpoints
+
+An endpoint can accept only clients that present a certificate from its own
+CA: Traefik refuses the TLS handshake otherwise, before any request exists.
+ip-valet's API is the first ([`examples/ip-valet/`](../examples/ip-valet/compose.override.yaml)).
+
+**How it works.** For each name in `MTLS_CLIENT_CAS` (`.env`),
+[`traefik/dynamic/mtls.yaml`](../traefik/dynamic/mtls.yaml) defines a TLS
+option `mtls-<name>` trusting only `traefik/client-ca/<name>.pem`. A router
+opts in with the label `tls.options=mtls-<name>@file`. The option is TLS 1.3
+only (TLS 1.2 would send the client certificate in clear), keeps strict SNI,
+and requires the *clientAuth* key usage. A request whose Host is an mTLS
+router but whose TLS session was opened for another name (another host on the
+same wildcard, HTTP/2 connection reuse) gets 421 Misdirected Request: no
+request reaches the router without a verified certificate. CrowdSec, the WAF
+and the edge headers still apply behind the certificate. CI tests each of
+these.
+
+**There is no revocation.** Traefik checks no CRL and no OCSP: a client
+certificate works until it expires, even if its key is stolen. Issue
+certificates with the shortest lifetime you can renew (the commands below use
+30 days), and keep a second, revocable credential per client in the
+application: ip-valet's API keys can be revoked one by one. To cut off every
+certificate at once, replace the CA.
+
+### Setting up an endpoint
+
+1. **Create the CA**, on an administration machine, never on the ingress
+   host. The key is encrypted with a passphrase you are asked for; keep it
+   offline.
+
+   ```bash
+   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -days 1825 -subj "/CN=ip-valet client CA" -addext "basicConstraints=critical,CA:TRUE,pathlen:0" -addext "keyUsage=critical,keyCertSign,cRLSign" -keyout ipvalet-ca.key -out ipvalet.pem
+   ```
+
+2. **Put the CA certificate on the ingress host** as
+   `traefik/client-ca/ipvalet.pem` (public, mode 0644), and add the name to
+   `.env`: `MTLS_CLIENT_CAS=ipvalet` (space-separated for several endpoints).
+3. **Apply:** `docker compose up -d --wait`. Traefik reads CA files when its
+   TLS configuration loads: after replacing a CA file later,
+   `docker compose restart traefik`.
+4. **Opt the router in** in the application's labels:
+   `traefik.http.routers.<name>.tls.options: mtls-ipvalet@file`.
+
+### Issuing a client certificate
+
+The client generates its key, which never leaves it, and sends you the
+request:
+
+```bash
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=unifi-worker-office" -keyout client.key -out client.csr
+```
+
+You sign it with the CA, for 30 days:
+
+```bash
+openssl x509 -req -in client.csr -CA ipvalet.pem -CAkey ipvalet-ca.key -set_serial "0x$(openssl rand -hex 16)" -days 30 -out client.pem -extfile <(printf '%s\n' basicConstraints=critical,CA:FALSE keyUsage=critical,digitalSignature extendedKeyUsage=clientAuth)
+```
+
+and the client checks it can connect:
+
+```bash
+curl --cert client.pem --key client.key https://api.ip.example.com/healthz
+```
+
+For lifetimes of hours instead of weeks, renewed automatically, run a small
+CA service such as smallstep's `step-ca` instead of signing by hand; the
+ingress only ever needs its root certificate.
+
+### Rotating the CA
+
+Append the new CA certificate to `traefik/client-ca/<name>.pem` (a file may
+hold several), restart Traefik, reissue every client certificate from the new
+CA, then remove the old certificate from the file and restart again.
+
+### When something is wrong
+
+| Client sees | Meaning |
+| --- | --- |
+| `alert certificate required` | No certificate sent. |
+| `alert unknown ca` | Certificate from another CA, or the CA file on the host is not the one that signed it. |
+| `alert certificate expired` | Time to issue a new one. |
+| `alert bad certificate` | Certificate lacks the *clientAuth* extended key usage, or is otherwise invalid. |
+| `alert protocol version` | Client limited to TLS 1.2 or older. |
+| `421 Misdirected Request` | The connection was opened for another host name; the client must connect to the endpoint's own name. |
+| Handshake fails for everyone, `building TLS config` in Traefik's log | The CA file is missing or unreadable. |
+| `unknown TLS options: mtls-<name>@file` in Traefik's log | The name is not in `MTLS_CLIENT_CAS`, or is not lowercase letters, digits and hyphens. Only that router fails. |
+
 ## Rotating the bouncer key
 
 The key is generated at first start into CrowdSec's data volume. To replace it:

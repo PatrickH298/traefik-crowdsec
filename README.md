@@ -42,6 +42,9 @@ untracked: `.env`, and `compose.override.yaml` for a host's own networks.
 - **Clients cannot lie about themselves**: forwarded headers, vendor
   client-address headers, scheme hints, path overrides and aliasing header
   names are stripped; applications trust Traefik's fixed addresses.
+- **mTLS endpoints**: a route can require a client certificate from its own
+  CA (TLS 1.3 only, no domain fronting through other hosts), for machine APIs
+  such as ip-valet's ([docs](docs/operations.md#client-certificate-mtls-endpoints)).
 - **Per-host networks**: an application can get a network shared with Traefik
   alone ([template](compose.override.example.yaml)); Traefik's default route,
   and so the published ports and the client addresses CrowdSec sees, stay on
@@ -98,7 +101,8 @@ starting with [examples/whoami](examples/whoami/compose.yaml).
 | `.env.example` | Per-host settings; copy to `.env` |
 | `compose.override.example.yaml` | Template for a host's own networks; copy to `compose.override.yaml` |
 | `overlays/` | Optional features, enabled per host through `COMPOSE_FILE` in `.env` |
-| `traefik/dynamic/` | TLS options and middlewares, bind-mounted read-only and hot-reloaded |
+| `traefik/dynamic/` | TLS options (including the per-host mTLS ones) and middlewares, bind-mounted read-only and hot-reloaded |
+| `traefik/client-ca/` | Per-host CA certificates for mTLS endpoints (git-ignored) |
 | `crowdsec/` | Acquisition (Docker logs, AppSec listener) and config overrides, bind-mounted read-only |
 | `secrets/` | Per-host secret files for overlays (git-ignored) |
 | `examples/` | Applications behind the ingress |

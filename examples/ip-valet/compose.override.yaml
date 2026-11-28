@@ -7,7 +7,14 @@
 #   IPVALET_HOST=ip.example.com          the registration site (sso-web)
 #   IPVALET_DETECT_V4_HOST=v4.ip.example.com   DNS: an A record only
 #   IPVALET_DETECT_V6_HOST=v6.ip.example.com   DNS: an AAAA record only
-#   IPVALET_API_HOST=api.ip.example.com  the client and worker API
+#   IPVALET_API_HOST=api.ip.example.com  the client and worker API (mTLS only)
+#
+# The API accepts only clients presenting a certificate from ip-valet's client
+# CA. On the ingress host: MTLS_CLIENT_CAS=ipvalet in .env and the CA
+# certificate in traefik/client-ca/ipvalet.pem (docs/operations.md of the
+# ingress stack, "Client-certificate (mTLS) endpoints"). Workers and sso-web in
+# this project call the API directly (http://api:8080), not through the
+# ingress, so they need no certificate.
 #
 # The IPv6-only detection host needs this host to be reachable over IPv6,
 # both for visitors and for Let's Encrypt to validate its certificate. The
@@ -49,8 +56,11 @@ services:
       # take secure-headers@file, which would overwrite them with weaker ones.
 
   api:
-    # The client and worker API (8080) is public, for workers and clients
-    # elsewhere; it authenticates every call with its own keys. The admin API
+    # The client and worker API (8080) is public for workers and clients
+    # elsewhere, behind two locks: Traefik admits only clients with a
+    # certificate from ip-valet's client CA, and the API authenticates every
+    # call with its own keys (which, unlike certificates, can be revoked one
+    # by one). The admin API
     # (8081) is only on the host's loopback: reach it over SSH or SSM port
     # forwarding.
     ports: !override
@@ -63,6 +73,9 @@ services:
       traefik.docker.network: edge
       traefik.http.routers.ipvalet-api.rule: Host(`${IPVALET_API_HOST:?set IPVALET_API_HOST}`)
       traefik.http.routers.ipvalet-api.service: ipvalet-api
+      # mTLS only: no TLS session without a client certificate from
+      # traefik/client-ca/ipvalet.pem on the ingress host.
+      traefik.http.routers.ipvalet-api.tls.options: mtls-ipvalet@file
       traefik.http.services.ipvalet-api.loadbalancer.server.port: "8080"
 
   dashboard:

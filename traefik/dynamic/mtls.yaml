@@ -1,0 +1,41 @@
+# TLS options for endpoints that only accept clients presenting a certificate
+# (mutual TLS). One option per name in MTLS_CLIENT_CAS (.env); each trusts the
+# CA certificates in traefik/client-ca/NAME.pem and nothing else, so a
+# certificate issued for one endpoint opens no other.
+#
+# A router opts in with the label
+#   traefik.http.routers.ROUTER.tls.options=mtls-NAME@file
+#
+# Each option:
+#  - requires a certificate that chains to the CA file and carries the
+#    clientAuth extended key usage (or none); the handshake fails otherwise;
+#  - is TLS 1.3 only, which also encrypts the client certificate (TLS 1.2
+#    sends it in clear);
+#  - keeps strict SNI, and Traefik answers 421 to a request whose Host is an
+#    mTLS router but whose TLS session was opened for another name, so no
+#    request reaches the router without a verified certificate.
+# Traefik checks no revocation lists: issue short-lived client certificates.
+#
+# This file is a Go template, rendered by Traefik with the container's
+# environment. Template syntax is evaluated inside comments too, so comments
+# here must not contain template braces. With MTLS_CLIENT_CAS empty it
+# renders to nothing.
+{{- $names := env "INGRESS_MTLS_CLIENT_CAS" | trim }}
+{{- if $names }}
+tls:
+  options:
+{{- range $name := regexSplit "[ ,]+" $names -1 }}
+{{- /* A name that is not lowercase letters, digits and hyphens gets no
+       option: its router then fails on its own ("unknown TLS options"),
+       where failing this file would take down every router. */}}
+{{- if regexMatch "^[a-z0-9][a-z0-9-]{0,62}$" $name }}
+    mtls-{{ $name }}:
+      minVersion: VersionTLS13
+      sniStrict: true
+      clientAuth:
+        caFiles:
+          - /etc/traefik/client-ca/{{ $name }}.pem
+        clientAuthType: RequireAndVerifyClientCert
+{{- end }}
+{{- end }}
+{{- end }}
