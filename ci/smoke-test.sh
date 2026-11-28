@@ -229,10 +229,15 @@ probe() { # probe <network>: fetch the isolated application from a throwaway con
 }
 check "a container on edge-example reaches it (control for the next check)" probe edge-example
 check_not "containers on edge cannot reach it" probe edge
-edge_gateway=$(docker network inspect edge | jq -r '.[0].IPAM.Config[] | select(.Subnet | contains(":") | not) | .Gateway')
+# Read from Traefik's own routing table: the interface holding the default
+# route must be the one carrying Traefik's edge address. (Docker does not
+# report an automatically assigned gateway in `network inspect` on every
+# version, so the gateway address itself is no reliable reference.)
 default_route=$("${ingress[@]}" exec -T traefik ip route | grep '^default' || true)
-check "Traefik's default route, and so its published ports, stays on edge (via $edge_gateway)" \
-  grep -qF "default via $edge_gateway " <<< "$default_route"
+route_dev=$(awk '{for (i = 1; i < NF; i++) if ($i == "dev") print $(i + 1)}' <<< "$default_route")
+route_dev_addrs=$("${ingress[@]}" exec -T traefik ip addr show dev "${route_dev:-none}" 2>&1 || true)
+check "Traefik's default route, and so its published ports, stays on edge (${default_route% })" \
+  grep -q 'inet 172\.30\.255\.2/' <<< "$route_dev_addrs"
 docker rm -f ci-isolated >/dev/null
 
 log "container hardening"
