@@ -1,0 +1,92 @@
+#cloud-config
+# First-boot setup for an ingress host on Ubuntu 24.04 LTS (amd64 or arm64).
+# Rendered by Terraform:
+#
+#   user_data = templatefile("$${path.module}/cloud-init.yaml.tftpl", {
+#     ingress_repo     = "https://github.com/PatrickH298/traefik-crowdsec.git"
+#     ingress_ref      = "v1.0.0"   # a release tag, never a branch
+#     # .env lines, no secrets
+#     ingress_env      = {
+#       COMPOSE_FILE    = "compose.yaml:overlays/acme-dns-cloudflare.yaml"
+#       ACME_DNS_DOMAIN = "example.com"
+#     }
+#     # SSM SecureString holding the Cloudflare token, for the wildcard
+#     # overlay; "" without it
+#     cf_token_param   = "/ingress/cloudflare-dns-token"
+#     # This host's compose.override.yaml (its own networks), or ""
+#     compose_override = file("$${path.module}/hosts/ip-valet/compose.override.yaml")
+#   })
+#
+# When both COMPOSE_FILE and compose_override are given, compose.override.yaml
+# is appended to COMPOSE_FILE here: Compose skips it otherwise.
+#
+# user_data is readable by anything that can call the EC2 API on this instance
+# or reach its metadata service: it carries no secrets. The one optional secret
+# is read from SSM Parameter Store with the instance role.
+#
+# Applications are deployed the same way afterwards, from their own
+# repositories (append their steps to runcmd, or use a second template).
+
+package_update: true
+package_upgrade: true
+
+apt:
+  sources:
+    docker.list:
+      source: "deb [signed-by=$KEY_FILE] https://download.docker.com/linux/ubuntu $RELEASE stable"
+      # Docker's release signing key
+      keyid: 9DC858229FC7DD38854AE2D88D81803C0EBFCD88
+
+packages:
+  - docker-ce
+  - docker-ce-cli
+  - containerd.io
+  - docker-compose-plugin
+  - git
+  - unattended-upgrades
+
+write_files:
+  # Non-secret per-host settings, from Terraform.
+  - path: /opt/ingress.env
+    permissions: "0600"
+    content: |
+%{ for key, value in ingress_env ~}
+      ${key}=${key == "COMPOSE_FILE" && compose_override != "" && !strcontains(value, "compose.override.yaml") ? format("%s:compose.override.yaml", value) : value}
+%{ endfor ~}
+%{ if compose_override != "" ~}
+  # This host's own networks, from Terraform.
+  - path: /opt/ingress.compose.override.yaml
+    permissions: "0644"
+    content: |
+      ${indent(6, compose_override)}
+%{ endif ~}
+
+runcmd:
+  - systemctl enable --now docker
+  - git clone --branch "${ingress_ref}" --depth 1 "${ingress_repo}" /opt/ingress
+  - |
+    set -eu
+    cd /opt/ingress
+    {
+      echo "DOCKER_GID=$(getent group docker | cut -d: -f3)"
+      cat /opt/ingress.env
+    } > .env
+    chmod 0600 .env
+    rm /opt/ingress.env
+    if [ -f /opt/ingress.compose.override.yaml ]; then
+      mv /opt/ingress.compose.override.yaml compose.override.yaml
+    fi
+%{ if cf_token_param != "" ~}
+  - |
+    set -eu
+    snap install aws-cli --classic
+    cd /opt/ingress
+    chmod 0700 secrets
+    # Into a variable first: /bin/sh has no pipefail, and a failed fetch must
+    # stop here rather than leave an empty token file.
+    token=$(/snap/bin/aws ssm get-parameter --name "${cf_token_param}" \
+      --with-decryption --query Parameter.Value --output text)
+    printf '%s' "$token" | install -o 65532 -g 65532 -m 0400 /dev/stdin secrets/cf_dns_api_token
+    unset token
+%{ endif ~}
+  - cd /opt/ingress && docker compose up -d --wait --wait-timeout 600

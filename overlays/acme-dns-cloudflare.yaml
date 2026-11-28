@@ -1,0 +1,48 @@
+# Overlay: one wildcard certificate for ACME_DNS_DOMAIN and *.ACME_DNS_DOMAIN,
+# validated with DNS-01 through Cloudflare, instead of one certificate per
+# host name validated over port 443.
+#
+# Every router whose host the wildcard covers uses it: Traefik requests no
+# certificate of its own, so host names never appear one by one in
+# Certificate Transparency logs. The cost is a DNS API token on an
+# internet-facing host, so restrict it as far as Cloudflare allows.
+#
+# Turn it on in .env:
+#   COMPOSE_FILE=compose.yaml:overlays/acme-dns-cloudflare.yaml
+#   ACME_DNS_DOMAIN=example.com
+# and put the token in secrets/cf_dns_api_token (see secrets/README.md).
+#
+# The token (Cloudflare dashboard, My Profile, API Tokens, Create Custom Token):
+#   Permissions:      Zone / Zone / Read  and  Zone / DNS / Edit
+#                     (lego looks the zone up before it edits records)
+#   Zone Resources:   Include, Specific zone, the zone of ACME_DNS_DOMAIN
+#   Client IP filter: the host's public addresses, so a stolen token is
+#                     useless anywhere else
+#
+# A wildcard covers one label: *.example.com covers ip.example.com but not
+# v4.ip.example.com. Deeper names, and names in other zones, still get
+# certificates, one per host name through DNS-01 (the token must cover their
+# zone). For a wildcard there too, ask for it on one of the routers:
+#   traefik.http.routers.<name>.tls.domains[0].main: ip.example.com
+#   traefik.http.routers.<name>.tls.domains[0].sans: "*.ip.example.com"
+services:
+  traefik:
+    environment:
+      TRAEFIK_CERTIFICATESRESOLVERS_DNS_ACME_DNSCHALLENGE_PROVIDER: cloudflare
+      # Check propagation against Cloudflare's resolvers, not the host's.
+      TRAEFIK_CERTIFICATESRESOLVERS_DNS_ACME_DNSCHALLENGE_RESOLVERS: 1.1.1.1:53,1.0.0.1:53
+      TRAEFIK_CERTIFICATESRESOLVERS_DNS_ACME_CASERVER: ${ACME_CA_SERVER:-https://acme-v02.api.letsencrypt.org/directory}
+      TRAEFIK_CERTIFICATESRESOLVERS_DNS_ACME_EMAIL: ${ACME_EMAIL:-}
+      TRAEFIK_CERTIFICATESRESOLVERS_DNS_ACME_KEYTYPE: EC256
+      TRAEFIK_CERTIFICATESRESOLVERS_DNS_ACME_STORAGE: /var/lib/traefik/acme-dns.json
+      TRAEFIK_ENTRYPOINTS_WEBSECURE_HTTP_TLS_CERTRESOLVER: dns
+      TRAEFIK_ENTRYPOINTS_WEBSECURE_HTTP_TLS_DOMAINS_0_MAIN: ${ACME_DNS_DOMAIN:?set ACME_DNS_DOMAIN in .env to the zone of the wildcard certificate}
+      TRAEFIK_ENTRYPOINTS_WEBSECURE_HTTP_TLS_DOMAINS_0_SANS: "*.${ACME_DNS_DOMAIN}"
+      # lego reads the token from this file.
+      CF_DNS_API_TOKEN_FILE: /run/secrets/cf_dns_api_token
+    secrets:
+      - cf_dns_api_token
+
+secrets:
+  cf_dns_api_token:
+    file: ./secrets/cf_dns_api_token

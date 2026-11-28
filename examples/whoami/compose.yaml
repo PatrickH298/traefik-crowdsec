@@ -1,0 +1,36 @@
+# The smallest application behind the ingress: an echo server that shows the
+# request it received, including the headers Traefik added.
+#
+#   WHOAMI_HOST=whoami.example.com docker compose up -d
+#
+# What makes it work, and what any application needs:
+#  1. join the external "edge" network (the ingress stack creates it);
+#  2. traefik.enable=true plus a router rule naming its host;
+#  3. the port it listens on, when the image exposes more than one or none.
+# TLS, the certificate, the HTTP to HTTPS redirect, CrowdSec and the edge
+# headers come from the ingress entry points; nothing here asks for them.
+name: whoami
+
+services:
+  whoami:
+    image: traefik/whoami:v1.12.0@sha256:c4717a8d1f0134a7444e24f881160e033991f23027c6c5a9a3f8fd22e70d1d44
+    command: ["--port", "8080"]
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+    mem_limit: 64m
+    pids_limit: 32
+    logging:
+      driver: local
+    networks:
+      - edge
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.whoami.rule: Host(`${WHOAMI_HOST:?set WHOAMI_HOST to the public host name}`)
+      traefik.http.services.whoami.loadbalancer.server.port: "8080"
+
+networks:
+  edge:
+    external: true

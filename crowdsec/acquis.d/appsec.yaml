@@ -1,0 +1,15 @@
+# The AppSec (WAF) listener the Traefik plugin sends every request to.
+# Installing the appsec-* collections only puts rules on disk; this is what
+# opens the port.
+#
+# 0.0.0.0 because Traefik connects across the internal "crowdsec" network. The
+# port is never published, and requests must carry the bouncer key.
+source: appsec
+name: traefik-appsec
+listen_addr: 0.0.0.0:7422
+appsec_configs:
+  # Blocking (in-band): virtual patches for known CVEs and generic attacks.
+  # Out-of-band, alert-only: experimental rules.
+  - crowdsecurity/appsec-default
+labels:
+  type: appsec

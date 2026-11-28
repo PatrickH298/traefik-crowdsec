@@ -1,0 +1,59 @@
+# This host's own networks, merged over compose.yaml.
+#
+#   cp compose.override.example.yaml compose.override.yaml
+#
+# compose.override.yaml is ignored by git: each host keeps its own. Compose
+# loads it automatically, unless COMPOSE_FILE is set in .env: then Compose
+# loads only what COMPOSE_FILE lists and silently skips this file, so list it
+# last there:
+#   COMPOSE_FILE=compose.yaml:overlays/acme-dns-cloudflare.yaml:compose.override.yaml
+# `docker compose config --networks` shows which networks are in effect.
+#
+# Why another network: applications on the shared "edge" network can reach
+# each other. A network shared by Traefik and one application alone keeps that
+# application out of reach of every other one on the host. Repeat the two
+# blocks below for each such network.
+#
+# For each network:
+#  - internal: true when it only carries Traefik's requests to the
+#    application, which reaches the internet through its own project's network.
+#    A network with a route out works too: Traefik's default route, and with
+#    it the published ports, stays on edge (gw_priority in compose.yaml).
+#  - its own subnet, colliding with nothing else on the host; an ip_range for
+#    everyone else; Traefik at a fixed address outside that range, so the
+#    application can trust exactly that address for X-Forwarded-For.
+#  - no IPv6 needed: clients' addresses arrive on edge, and Traefik passes them
+#    on in X-Forwarded-For.
+#  - never rename a network's key once it is deployed: Compose labels the
+#    network with it and refuses to reuse the network under another key.
+#
+# The application's side, in its own project:
+#
+#   services:
+#     web:
+#       networks: [default, edge-example]
+#       labels:
+#         traefik.enable: "true"
+#         # Required: Traefik uses the "edge" network unless told otherwise.
+#         traefik.docker.network: edge-example
+#         traefik.http.routers.example.rule: Host(`app.example.com`)
+#   networks:
+#     edge-example:
+#       external: true
+#
+# and it trusts X-Forwarded-For from 172.30.253.2 only.
+
+services:
+  traefik:
+    networks:
+      edge-example:
+        ipv4_address: 172.30.253.2
+
+networks:
+  edge-example:
+    name: edge-example
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.253.0/24
+          ip_range: 172.30.253.128/25

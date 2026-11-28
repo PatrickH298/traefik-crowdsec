@@ -1,0 +1,78 @@
+# ip-valet behind the ingress stack.
+#
+# Merge this into ip-valet's compose project (deploy/compose.example.yaml,
+# copied to compose.yaml): save it beside that file as compose.override.yaml,
+# set the variables below in ip-valet's .env, then `docker compose up -d`.
+#
+#   IPVALET_HOST=ip.example.com          the registration site (sso-web)
+#   IPVALET_DETECT_V4_HOST=v4.ip.example.com   DNS: an A record only
+#   IPVALET_DETECT_V6_HOST=v6.ip.example.com   DNS: an AAAA record only
+#   IPVALET_API_HOST=api.ip.example.com  the client and worker API
+#
+# The IPv6-only detection host needs this host to be reachable over IPv6,
+# both for visitors and for Let's Encrypt to validate its certificate. The
+# ingress edge network carries IPv6 natively, so sso-web sees each visitor's
+# real address in both families.
+#
+# Every published port is removed or bound to loopback: nothing reaches
+# ip-valet except through Traefik, which is what makes the trusted-proxy
+# settings below safe.
+
+x-trust-traefik: &trust-traefik "172.30.255.2,fd27:5cba:a08c:1::2"
+
+services:
+  sso-web:
+    ports: !reset []
+    environment:
+      # The address sso-web detects is what people register with one click:
+      # believe X-Forwarded-For from Traefik's edge addresses and nothing else.
+      IPVALET_SSO_TRUSTED_PROXIES: *trust-traefik
+      IPVALET_SSO_PUBLIC_URL: https://${IPVALET_HOST:?set IPVALET_HOST}
+      # A listener that serves address detection only, for the two hosts below.
+      IPVALET_SSO_DETECT_LISTEN_ADDR: ":8092"
+      IPVALET_SSO_DETECT_V4_URL: https://${IPVALET_DETECT_V4_HOST:?set IPVALET_DETECT_V4_HOST}/detect
+      IPVALET_SSO_DETECT_V6_URL: https://${IPVALET_DETECT_V6_HOST:?set IPVALET_DETECT_V6_HOST}/detect
+      IPVALET_SSO_SECURE_COOKIES: "true"
+    networks: [default, edge]
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: edge
+      # Router and service names are shared by every application on the
+      # host, hence the prefix.
+      traefik.http.routers.ipvalet-site.rule: Host(`${IPVALET_HOST}`)
+      traefik.http.routers.ipvalet-site.service: ipvalet-site
+      traefik.http.services.ipvalet-site.loadbalancer.server.port: "8091"
+      traefik.http.routers.ipvalet-detect.rule: Host(`${IPVALET_DETECT_V4_HOST}`) || Host(`${IPVALET_DETECT_V6_HOST}`)
+      traefik.http.routers.ipvalet-detect.service: ipvalet-detect
+      traefik.http.services.ipvalet-detect.loadbalancer.server.port: "8092"
+      # sso-web sets its own CSP, frame and referrer policies, so it does not
+      # take secure-headers@file, which would overwrite them with weaker ones.
+
+  api:
+    # The client and worker API (8080) is public, for workers and clients
+    # elsewhere; it authenticates every call with its own keys. The admin API
+    # (8081) is only on the host's loopback: reach it over SSH or SSM port
+    # forwarding.
+    ports: !override
+      - "127.0.0.1:8081:8081"
+    environment:
+      IPVALET_TRUSTED_PROXIES: *trust-traefik
+    networks: [default, edge]
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: edge
+      traefik.http.routers.ipvalet-api.rule: Host(`${IPVALET_API_HOST:?set IPVALET_API_HOST}`)
+      traefik.http.routers.ipvalet-api.service: ipvalet-api
+      traefik.http.services.ipvalet-api.loadbalancer.server.port: "8080"
+
+  dashboard:
+    # Administration: loopback only, never through the public ingress.
+    ports: !override
+      - "127.0.0.1:8090:8090"
+    environment:
+      # Reached directly, not through a proxy.
+      IPVALET_DASHBOARD_TRUSTED_PROXIES: none
+
+networks:
+  edge:
+    external: true

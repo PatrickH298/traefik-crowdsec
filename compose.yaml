@@ -1,0 +1,370 @@
+# Public ingress: Traefik terminating TLS, with CrowdSec as IP bouncer and WAF.
+#
+# Everything that differs between hosts comes from .env (see .env.example) and,
+# for optional features, from the files in overlays/ listed in COMPOSE_FILE.
+# Nothing in this file is edited per host.
+#
+# Applications are not defined here. They run from their own compose projects,
+# join the external "edge" network and describe their routes with Traefik labels.
+# See docs/adding-a-service.md.
+
+name: ingress
+
+x-logging: &logging
+  # Docker's "local" driver rotates and compresses, so container logs (including
+  # Traefik's access log) never grow without bound and the host needs no
+  # logrotate. 10m x 5 files is roughly 100k access log lines per container.
+  driver: local
+  options:
+    max-size: ${LOG_MAX_SIZE:-10m}
+    max-file: ${LOG_MAX_FILE:-5}
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  restart: unless-stopped
+  logging: *logging
+
+services:
+  # One-shot: prepares named volumes so the long-running services never need
+  # root or extra capabilities. Runs on every `up`, is idempotent and exits.
+  #  - gives the ACME volume to Traefik's uid
+  #  - generates the CrowdSec bouncer key on first start. It never leaves the
+  #    host: CrowdSec registers it, Traefik authenticates with it. It lives in
+  #    the CrowdSec data volume, beside the database holding its registration,
+  #    so the two are always wiped, backed up and restored together.
+  volume-init:
+    image: traefik:v3.8.0@sha256:00c9734983e74ae35a1fc18eaee9e9da13f3dde95c4e45b3b8c3b60e0dbd2d17
+    user: "0:0"
+    entrypoint: ["/bin/sh", "-euc"]
+    command:
+      - |
+        chown 65532:65532 /volumes/traefik-acme
+        chmod 0700 /volumes/traefik-acme
+        keydir=/volumes/crowdsec-data/traefik-bouncer
+        mkdir -p "$$keydir"
+        chmod 0755 "$$keydir"
+        key=$$keydir/bouncer_key_traefik
+        if [ ! -s "$$key" ]; then
+          umask 0277
+          head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$$key.tmp"
+          mv "$$key.tmp" "$$key"
+          echo "generated a new CrowdSec bouncer key"
+        fi
+        # root (CrowdSec) reads it as owner, Traefik through its group
+        chown 0:65532 "$$key"
+        chmod 0440 "$$key"
+    cap_drop: [ALL]
+    cap_add: [CHOWN, FOWNER]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    network_mode: none
+    restart: "no"
+    logging: *logging
+    volumes:
+      - traefik-acme:/volumes/traefik-acme
+      - crowdsec-data:/volumes/crowdsec-data
+
+  traefik:
+    image: traefik:v3.8.0@sha256:00c9734983e74ae35a1fc18eaee9e9da13f3dde95c4e45b3b8c3b60e0dbd2d17
+    <<: *hardening
+    user: "65532:65532"
+    depends_on:
+      volume-init:
+        condition: service_completed_successfully
+      socket-proxy-traefik:
+        condition: service_healthy
+      crowdsec:
+        condition: service_healthy
+    # Static configuration. Traefik reads it from TRAEFIK_* variables (it uses
+    # one source only: no flags and no traefik.yml may be present). Environment
+    # variables, unlike `command`, merge across compose files, so an overlay can
+    # add or change a single setting.
+    environment:
+      # --- global ------------------------------------------------------------
+      TRAEFIK_GLOBAL_CHECKNEWVERSION: "false"
+      TRAEFIK_GLOBAL_SENDANONYMOUSUSAGE: "false"
+      # Drop request headers whose names alias another (X_Auth_User for
+      # X-Auth-User). Needed before anything trusts headers set by Traefik,
+      # such as forward-auth.
+      TRAEFIK_GLOBAL_ALIASHEADERSSTRATEGY: delete
+      # Never fall back to the default TLS options when routers disagree.
+      TRAEFIK_CORE_STRICTTLSOPTIONS: "true"
+
+      # --- logs --------------------------------------------------------------
+      # Both go to stdout, where Docker rotates them and CrowdSec reads them
+      # through the Docker API (crowdsec/acquis.d/docker.yaml).
+      TRAEFIK_LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      TRAEFIK_LOG_FORMAT: json
+      TRAEFIK_ACCESSLOG: "true"
+      TRAEFIK_ACCESSLOG_FORMAT: json
+      TRAEFIK_ACCESSLOG_FIELDS_HEADERS_DEFAULTMODE: drop
+      # CrowdSec's bad-user-agent scenario reads it.
+      TRAEFIK_ACCESSLOG_FIELDS_HEADERS_NAMES_User-Agent: keep
+
+      # --- entry points --------------------------------------------------------
+      # Unprivileged ports in the container; compose maps 80 and 443 to them.
+      TRAEFIK_ENTRYPOINTS_WEB_ADDRESS: ":8080"
+      TRAEFIK_ENTRYPOINTS_WEB_HTTP_REDIRECTIONS_ENTRYPOINT_TO: ":443"
+      TRAEFIK_ENTRYPOINTS_WEB_HTTP_REDIRECTIONS_ENTRYPOINT_SCHEME: https
+      TRAEFIK_ENTRYPOINTS_WEB_HTTP_REDIRECTIONS_ENTRYPOINT_PERMANENT: "true"
+      # Banned addresses do not even get the redirect, and no router on port 80
+      # can skip the bouncer.
+      TRAEFIK_ENTRYPOINTS_WEB_HTTP_MIDDLEWARES: crowdsec@file
+
+      TRAEFIK_ENTRYPOINTS_WEBSECURE_ADDRESS: ":8443"
+      TRAEFIK_ENTRYPOINTS_WEBSECURE_ASDEFAULT: "true"
+      TRAEFIK_ENTRYPOINTS_WEBSECURE_HTTP_TLS: "true"
+      TRAEFIK_ENTRYPOINTS_WEBSECURE_HTTP_TLS_CERTRESOLVER: letsencrypt
+      # Every router on 443 gets these, and no router can opt out.
+      TRAEFIK_ENTRYPOINTS_WEBSECURE_HTTP_MIDDLEWARES: crowdsec@file,edge@file
+      # Pass `;` in query strings on as data (%3B) instead of rewriting it to
+      # `&`, so Traefik and the backend agree on the parameters.
+      TRAEFIK_ENTRYPOINTS_WEBSECURE_HTTP_ENCODEQUERYSEMICOLONS: "true"
+      # Reject paths carrying encoded NUL or backslash: never legitimate, and
+      # the classic path traversal and split-view tricks.
+      TRAEFIK_ENTRYPOINTS_WEBSECURE_HTTP_ENCODEDCHARACTERS_ALLOWENCODEDNULLCHARACTER: "false"
+      TRAEFIK_ENTRYPOINTS_WEBSECURE_HTTP_ENCODEDCHARACTERS_ALLOWENCODEDBACKSLASH: "false"
+      TRAEFIK_ENTRYPOINTS_WEBSECURE_TRANSPORT_RESPONDINGTIMEOUTS_READTIMEOUT: 60s
+      TRAEFIK_ENTRYPOINTS_WEBSECURE_TRANSPORT_RESPONDINGTIMEOUTS_IDLETIMEOUT: 180s
+      TRAEFIK_ENTRYPOINTS_WEBSECURE_TRANSPORT_LIFECYCLE_REQUESTACCEPTGRACETIMEOUT: 5s
+      TRAEFIK_ENTRYPOINTS_WEBSECURE_TRANSPORT_LIFECYCLE_GRACETIMEOUT: 10s
+
+      # Health check only, reachable from inside the container alone.
+      TRAEFIK_ENTRYPOINTS_PING_ADDRESS: "127.0.0.1:8082"
+      TRAEFIK_PING: "true"
+      TRAEFIK_PING_ENTRYPOINT: ping
+
+      # --- providers ---------------------------------------------------------
+      TRAEFIK_PROVIDERS_DOCKER_ENDPOINT: tcp://socket-proxy-traefik:2375
+      TRAEFIK_PROVIDERS_DOCKER_EXPOSEDBYDEFAULT: "false"
+      TRAEFIK_PROVIDERS_DOCKER_NETWORK: edge
+      TRAEFIK_PROVIDERS_FILE_DIRECTORY: /etc/traefik/dynamic
+      TRAEFIK_PROVIDERS_FILE_WATCH: "true"
+
+      # --- certificates --------------------------------------------------------
+      # One certificate per router host, validated with TLS-ALPN-01 on port 443:
+      # no DNS credentials on the host. overlays/acme-dns-cloudflare.yaml
+      # switches to a DNS-01 wildcard instead.
+      TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_TLSCHALLENGE: "true"
+      TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_CASERVER: ${ACME_CA_SERVER:-https://acme-v02.api.letsencrypt.org/directory}
+      TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_EMAIL: ${ACME_EMAIL:-}
+      TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_KEYTYPE: EC256
+      TRAEFIK_CERTIFICATESRESOLVERS_LETSENCRYPT_ACME_STORAGE: /var/lib/traefik/acme.json
+
+      # --- CrowdSec bouncer plugin ---------------------------------------------
+      # Middleware settings: traefik/dynamic/crowdsec.yaml
+      TRAEFIK_EXPERIMENTAL_PLUGINS_CROWDSEC_MODULENAME: github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin
+      # renovate: datasource=go depName=github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin
+      TRAEFIK_EXPERIMENTAL_PLUGINS_CROWDSEC_VERSION: v1.8.2
+    labels:
+      # CrowdSec reads this container's logs as Traefik access logs.
+      crowdsec.enable: "true"
+      crowdsec.labels.type: traefik
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+      start_interval: 2s
+    stop_grace_period: 20s
+    mem_limit: 512m
+    pids_limit: 512
+    ports:
+      # No host address: Docker publishes on IPv4 and IPv6. Inbound IPv6 reaches
+      # Traefik natively (not through docker-proxy) because the edge network has
+      # IPv6, so the client address CrowdSec sees is the real one.
+      - "80:8080"
+      - "443:8443"
+    networks:
+      edge:
+        ipv4_address: ${EDGE_TRAEFIK_IPV4:-172.30.255.2}
+        ipv6_address: ${EDGE_TRAEFIK_IPV6:-fd27:5cba:a08c:1::2}
+        # Docker publishes ports through the network holding the default
+        # route. Without this, a per-host network with a route out (see
+        # compose.override.example.yaml) could take it, and IPv6 clients
+        # would reach Traefik through docker-proxy, from Docker's address.
+        gw_priority: 1
+      # Fixed, because CrowdSec records a bouncer per source address and would
+      # add a "traefik@<address>" entry every time this one changed.
+      crowdsec:
+        ipv4_address: ${CROWDSEC_NET_TRAEFIK_IPV4:-172.30.254.2}
+      docker-api-traefik: {}
+    tmpfs:
+      # Plugins are downloaded and unpacked at every start, so they need no volume.
+      - /plugins-storage:size=64m,uid=65532,gid=65532,mode=0700,noexec,nosuid,nodev
+      - /tmp:size=16m,uid=65532,gid=65532,mode=0700,noexec,nosuid,nodev
+    volumes:
+      - type: volume
+        source: traefik-acme
+        target: /var/lib/traefik
+        volume:
+          nocopy: true
+      # Only the bouncer key's directory of CrowdSec's data volume, read-only.
+      - type: volume
+        source: crowdsec-data
+        target: /run/crowdsec-bouncer
+        read_only: true
+        volume:
+          nocopy: true
+          subpath: traefik-bouncer
+      - type: bind
+        source: ./traefik/dynamic
+        target: /etc/traefik/dynamic
+        read_only: true
+
+  crowdsec:
+    image: crowdsecurity/crowdsec:v1.8.2@sha256:65b74942f7e7ed5c60fde4ac15fc4ba715904c398c8b16dd451f4907d90347d4
+    <<: *hardening
+    # Runs as root in the container because the image's bootstrap requires it,
+    # but with no capabilities: it cannot override file permissions, change
+    # ownership, bind low ports or use raw sockets.
+    depends_on:
+      volume-init:
+        condition: service_completed_successfully
+      socket-proxy-crowdsec:
+        condition: service_healthy
+    environment:
+      # Installed (and upgraded) on every start. Add a host's own with
+      # CROWDSEC_EXTRA_COLLECTIONS, for example firix/authentik.
+      COLLECTIONS: >-
+        crowdsecurity/traefik
+        crowdsecurity/appsec-virtual-patching
+        crowdsecurity/appsec-generic-rules
+        ${CROWDSEC_EXTRA_COLLECTIONS:-}
+      USE_WAL: "true"
+      # Optional enrollment in the CrowdSec console (app.crowdsec.net).
+      ENROLL_KEY: ${CROWDSEC_ENROLL_KEY:-}
+      ENROLL_INSTANCE_NAME: ${CROWDSEC_INSTANCE_NAME:-}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      # The first start installs the hub collections, which takes a while.
+      start_period: 180s
+      start_interval: 5s
+    mem_limit: 768m
+    pids_limit: 256
+    networks:
+      crowdsec: {}
+      crowdsec-egress: {}
+      docker-api-crowdsec: {}
+    tmpfs:
+      - /tmp:size=64m,mode=1777,noexec,nosuid,nodev
+    volumes:
+      - crowdsec-config:/etc/crowdsec
+      - crowdsec-data:/var/lib/crowdsec/data
+      # Merged over the image's config.yaml, which lives in the volume above.
+      - type: bind
+        source: ./crowdsec/config.yaml.local
+        target: /etc/crowdsec/config.yaml.local
+        read_only: true
+      # Outside /etc/crowdsec on purpose: the image's first-start copy into
+      # that directory fails on a read-only mount inside it.
+      - type: bind
+        source: ./crowdsec/acquis.d
+        target: /etc/crowdsec-ingress/acquis.d
+        read_only: true
+      # The image registers every /run/secrets/bouncer_key_<name> as bouncer <name>.
+      - type: volume
+        source: crowdsec-data
+        target: /run/secrets
+        read_only: true
+        volume:
+          nocopy: true
+          subpath: traefik-bouncer
+
+  # Two socket proxies, each on its own internal network, so each client gets
+  # only the read-only Docker API calls it needs and cannot reach the other's.
+  socket-proxy-traefik:
+    image: wollomatic/socket-proxy:1.14.0@sha256:fead157c4de4092461267092be49c993c2e6dd296a54c89ed04b8c870016b045
+    <<: *hardening
+    user: "65534:${DOCKER_GID:?set DOCKER_GID in .env to the GID of the docker group (getent group docker)}"
+    command:
+      - -loglevel=info
+      - -listenip=0.0.0.0
+      - -allowfrom=traefik
+      - -allowHEAD=/_ping
+      - -allowGET=(/_ping|/v1\.[0-9]+/(version|containers/json|containers/[0-9a-f]+/json|events))
+      - -allowhealthcheck
+      - -watchdoginterval=300
+      - -stoponwatchdog
+      - -shutdowngracetime=5
+    healthcheck:
+      test: ["CMD", "/healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+      start_interval: 1s
+    mem_limit: 64m
+    pids_limit: 64
+    networks:
+      docker-api-traefik: {}
+    volumes:
+      - ${DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock:ro
+
+  socket-proxy-crowdsec:
+    image: wollomatic/socket-proxy:1.14.0@sha256:fead157c4de4092461267092be49c993c2e6dd296a54c89ed04b8c870016b045
+    <<: *hardening
+    user: "65534:${DOCKER_GID:?set DOCKER_GID in .env to the GID of the docker group (getent group docker)}"
+    command:
+      - -loglevel=info
+      - -listenip=0.0.0.0
+      - -allowfrom=crowdsec
+      - -allowHEAD=/_ping
+      - -allowGET=(/_ping|/v1\.[0-9]+/(info|containers/json|containers/[0-9a-f]+/(json|logs)|events))
+      - -allowhealthcheck
+      - -watchdoginterval=300
+      - -stoponwatchdog
+      - -shutdowngracetime=5
+    healthcheck:
+      test: ["CMD", "/healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+      start_interval: 1s
+    mem_limit: 64m
+    pids_limit: 64
+    networks:
+      docker-api-crowdsec: {}
+    volumes:
+      - ${DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock:ro
+
+networks:
+  # Shared with applications, which join it as an external network. Fixed
+  # subnets so applications can trust exactly Traefik's addresses for
+  # X-Forwarded-For. Containers other than Traefik get addresses from the
+  # upper half (ip_range), so nothing can take Traefik's address first.
+  edge:
+    name: edge
+    driver: bridge
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: ${EDGE_IPV4_SUBNET:-172.30.255.0/24}
+          ip_range: ${EDGE_IPV4_RANGE:-172.30.255.128/25}
+        - subnet: ${EDGE_IPV6_SUBNET:-fd27:5cba:a08c:1::/64}
+          ip_range: ${EDGE_IPV6_RANGE:-fd27:5cba:a08c:1:8000::/65}
+  # Traefik to CrowdSec (LAPI and AppSec). No route out.
+  crowdsec:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${CROWDSEC_NET_SUBNET:-172.30.254.0/28}
+          ip_range: ${CROWDSEC_NET_RANGE:-172.30.254.8/29}
+  # CrowdSec alone, for the hub and the community blocklist.
+  crowdsec-egress: {}
+  docker-api-traefik:
+    internal: true
+  docker-api-crowdsec:
+    internal: true
+
+volumes:
+  traefik-acme:
+  crowdsec-config:
+  crowdsec-data:

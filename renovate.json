@@ -1,0 +1,54 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Images are pinned by tag and digest; Renovate keeps both current. Patch and digest updates merge themselves once CI passes, minor updates wait for a review, major updates for approval on the dependency dashboard.",
+  "extends": [
+    "config:best-practices"
+  ],
+  "dependencyDashboard": {
+    "enabled": true
+  },
+  "labels": ["dependencies"],
+  "minimumReleaseAge": "3 days",
+  "internalChecksFilter": "strict",
+  "rebaseWhen": "behind-base-branch",
+  "pip_requirements": {
+    "enabled": false
+  },
+  "pip-compile": {
+    "managerFilePatterns": ["/^ci/requirements\\.txt$/"]
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Versions annotated with a '# renovate:' comment in compose files, such as the Traefik CrowdSec plugin",
+      "managerFilePatterns": ["/(^|/)compose[^/]*\\.ya?ml$/", "/^overlays/[^/]+\\.ya?ml$/"],
+      "matchStrings": [
+        "#\\s*renovate:\\s*datasource=(?<datasource>[a-z-]+)\\s+depName=(?<depName>\\S+)\\s*\\n\\s*[A-Za-z0-9_]+:\\s*\"?(?<currentValue>[^\"\\s]+)\"?"
+      ]
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Patch, digest and pin updates merge themselves once the required checks pass",
+      "matchUpdateTypes": ["patch", "digest", "pin", "pinDigest"],
+      "automerge": true
+    },
+    {
+      "description": "Major updates are only proposed once approved on the dependency dashboard",
+      "matchUpdateTypes": ["major"],
+      "dependencyDashboardApproval": true
+    },
+    {
+      "description": "CI-only tooling cannot affect a deployed host: group it and let it merge itself",
+      "matchManagers": ["github-actions", "pip-compile"],
+      "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest"],
+      "groupName": "CI tooling",
+      "automerge": true
+    },
+    {
+      "description": "The Traefik plugin runs inside the proxy: always review its updates",
+      "matchPackageNames": ["github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin"],
+      "automerge": false
+    }
+  ]
+}

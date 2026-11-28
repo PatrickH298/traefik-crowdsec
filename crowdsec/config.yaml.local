@@ -1,0 +1,20 @@
+# Merged by CrowdSec over /etc/crowdsec/config.yaml, which the image creates
+# in the crowdsec-config volume on first start. Only what differs from the
+# image's defaults is here.
+crowdsec_service:
+  # The repository's acquisition files, mounted read-only (see compose.yaml).
+  acquisition_dir: /etc/crowdsec-ingress/acquis.d
+  # The image's acquis.yaml holds only a placeholder; this skips it.
+  acquisition_path: ""
+
+prometheus:
+  # cscli metrics reads it from inside the container; nothing else needs it.
+  listen_addr: 127.0.0.1
+
+db_config:
+  # The local database keeps alerts and decisions. These are the image's
+  # defaults, stated so the bound is visible: at most 5000 alerts, none older
+  # than 7 days.
+  flush:
+    max_items: 5000
+    max_age: 7d

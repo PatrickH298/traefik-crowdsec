@@ -1,0 +1,72 @@
+# Shared middlewares. Traefik renders every file in this directory as a Go
+# template before parsing it, comments included, so never write template
+# braces here.
+http:
+  middlewares:
+    # Applied by the websecure entry point to every router; no router can skip
+    # it. It only holds what can never weaken an application's own headers.
+    # Policies an application may set more strictly itself (frame options,
+    # referrer, permissions, CSP) are in secure-headers below, opt-in.
+    edge:
+      headers:
+        # HSTS belongs to whoever terminates TLS. includeSubDomains and preload
+        # are off: this stack serves arbitrary hosts, and one of them may be a
+        # zone apex whose other subdomains are not all on HTTPS.
+        stsSeconds: 31536000
+        stsIncludeSubdomains: false
+        stsPreload: false
+        contentTypeNosniff: true
+        # Traefik replaces X-Forwarded-For/-Host/-Port/-Proto/-Server and
+        # X-Real-Ip, and drops the rest of its own X-Forwarded-* set, but
+        # passes every other header through. These are the ones applications
+        # and IP-detection libraries believe for the client's address or
+        # scheme, often before X-Forwarded-For. Nothing in front of Traefik
+        # sets them legitimately.
+        customRequestHeaders:
+          Forwarded: ""
+          Forwarded-For: ""
+          X-Forwarded: ""
+          X-Original-Forwarded-For: ""
+          X-Client-IP: ""
+          X-Cluster-Client-IP: ""
+          True-Client-IP: ""
+          CF-Connecting-IP: ""
+          CF-Connecting-IPv6: ""
+          Fastly-Client-IP: ""
+          X-Forwarded-Ssl: ""
+          X-Url-Scheme: ""
+          Front-End-Https: ""
+          # Some backends route on these instead of the request path, which
+          # would let a request reach a path the WAF never inspected.
+          X-Original-URL: ""
+          X-Rewrite-URL: ""
+        customResponseHeaders:
+          Server: ""
+          X-Powered-By: ""
+
+    # Opt-in, for applications that do not set these themselves. Do not add it
+    # to an application that does: Traefik overwrites the application's values.
+    #   traefik.http.routers.<name>.middlewares=secure-headers@file
+    secure-headers:
+      headers:
+        customFrameOptionsValue: SAMEORIGIN
+        referrerPolicy: strict-origin-when-cross-origin
+        permissionsPolicy: "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+        customResponseHeaders:
+          Cross-Origin-Opener-Policy: same-origin
+
+    # Opt-in. Off by default because compressing responses that reflect both
+    # secrets and attacker input over TLS enables BREACH-style attacks; most
+    # applications compress what is safe themselves.
+    compress:
+      compress:
+        minResponseBodyBytes: 1024
+
+    # Opt-in per-client-address limit, for login forms and APIs. Traefik sees
+    # client addresses directly (nothing proxies in front of it), so the
+    # default source criterion is correct.
+    rate-limit:
+      rateLimit:
+        average: 10
+        period: 1s
+        burst: 30
