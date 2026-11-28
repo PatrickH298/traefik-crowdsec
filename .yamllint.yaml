@@ -1,5 +1,10 @@
 extends: default
 
+# A Go template rendered by Traefik, not YAML until then; the smoke test
+# exercises it.
+ignore: |
+  traefik/dynamic/mtls.yaml
+
 rules:
   document-start: disable
   line-length:

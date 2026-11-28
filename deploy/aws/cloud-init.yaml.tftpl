@@ -15,10 +15,14 @@
 #     cf_token_param   = "/ingress/cloudflare-dns-token"
 #     # This host's compose.override.yaml (its own networks), or ""
 #     compose_override = file("$${path.module}/hosts/ip-valet/compose.override.yaml")
+#     # CA certificates of this host's mTLS endpoints, name => PEM, or {}.
+#     # Public certificates, so user_data is fine; the CA keys stay elsewhere.
+#     mtls_client_cas  = { ipvalet = file("$${path.module}/pki/ipvalet-ca.pem") }
 #   })
 #
 # When both COMPOSE_FILE and compose_override are given, compose.override.yaml
-# is appended to COMPOSE_FILE here: Compose skips it otherwise.
+# is appended to COMPOSE_FILE here: Compose skips it otherwise. MTLS_CLIENT_CAS
+# is set from the names in mtls_client_cas.
 #
 # user_data is readable by anything that can call the EC2 API on this instance
 # or reach its metadata service: it carries no secrets. The one optional secret
@@ -53,6 +57,16 @@ write_files:
 %{ for key, value in ingress_env ~}
       ${key}=${key == "COMPOSE_FILE" && compose_override != "" && !strcontains(value, "compose.override.yaml") ? format("%s:compose.override.yaml", value) : value}
 %{ endfor ~}
+%{ if length(mtls_client_cas) > 0 ~}
+      MTLS_CLIENT_CAS=${join(" ", keys(mtls_client_cas))}
+%{ endif ~}
+%{ for name, pem in mtls_client_cas ~}
+  # CA certificate of the mTLS endpoint "${name}", from Terraform.
+  - path: /opt/ingress.client-ca/${name}.pem
+    permissions: "0644"
+    content: |
+      ${indent(6, pem)}
+%{ endfor ~}
 %{ if compose_override != "" ~}
   # This host's own networks, from Terraform.
   - path: /opt/ingress.compose.override.yaml
@@ -75,6 +89,9 @@ runcmd:
     rm /opt/ingress.env
     if [ -f /opt/ingress.compose.override.yaml ]; then
       mv /opt/ingress.compose.override.yaml compose.override.yaml
+    fi
+    if [ -d /opt/ingress.client-ca ]; then
+      mv /opt/ingress.client-ca/*.pem traefik/client-ca/
     fi
 %{ if cf_token_param != "" ~}
   - |

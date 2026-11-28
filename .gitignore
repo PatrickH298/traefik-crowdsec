@@ -5,6 +5,9 @@
 !/secrets/README.md
 # Per-host Traefik dynamic configuration (see docs/operations.md)
 traefik/dynamic/*.local*
+# Per-host client-certificate CAs (see traefik/client-ca/README.md)
+/traefik/client-ca/*
+!/traefik/client-ca/README.md
 
 # Editors and OS
 .DS_Store
