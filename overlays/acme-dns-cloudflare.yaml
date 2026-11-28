@@ -1,20 +1,30 @@
 # Overlay: one wildcard certificate for ACME_DNS_DOMAIN and *.ACME_DNS_DOMAIN,
 # validated with DNS-01 through Cloudflare, instead of one certificate per
-# host validated over port 443.
+# host name validated over port 443.
 #
-# Use it when port 443 is not reachable from Let's Encrypt, or when host names
-# should not appear one by one in Certificate Transparency logs. The cost is a
-# DNS API token on an internet-facing host, so scope it as tightly as
-# Cloudflare allows.
+# Every router whose host the wildcard covers uses it: Traefik requests no
+# certificate of its own, so host names never appear one by one in
+# Certificate Transparency logs. The cost is a DNS API token on an
+# internet-facing host, so restrict it as far as Cloudflare allows.
 #
 # Turn it on in .env:
 #   COMPOSE_FILE=compose.yaml:overlays/acme-dns-cloudflare.yaml
 #   ACME_DNS_DOMAIN=example.com
-# and put the token in secrets/cf_dns_api_token (see secrets/README.md):
-# a Cloudflare API token with Zone / DNS / Edit, on that one zone only.
+# and put the token in secrets/cf_dns_api_token (see secrets/README.md).
 #
-# Routers whose host is outside the wildcard also get certificates through
-# DNS-01, so the token must cover their zones too.
+# The token (Cloudflare dashboard, My Profile, API Tokens, Create Custom Token):
+#   Permissions:      Zone / Zone / Read  and  Zone / DNS / Edit
+#                     (lego looks the zone up before it edits records)
+#   Zone Resources:   Include, Specific zone, the zone of ACME_DNS_DOMAIN
+#   Client IP filter: the host's public addresses, so a stolen token is
+#                     useless anywhere else
+#
+# A wildcard covers one label: *.example.com covers ip.example.com but not
+# v4.ip.example.com. Deeper names, and names in other zones, still get
+# certificates, one per host name through DNS-01 (the token must cover their
+# zone). For a wildcard there too, ask for it on one of the routers:
+#   traefik.http.routers.<name>.tls.domains[0].main: ip.example.com
+#   traefik.http.routers.<name>.tls.domains[0].sans: "*.ip.example.com"
 services:
   traefik:
     environment:

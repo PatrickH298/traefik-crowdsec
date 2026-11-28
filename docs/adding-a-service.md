@@ -12,7 +12,9 @@ For the two services this stack was built for, see
 
 1. **Join `edge`**, declared as external, with the one container that serves
    HTTP. Databases, workers and caches stay on the project's own network,
-   where neither Traefik nor other applications can reach them.
+   where neither Traefik nor other applications can reach them. (To keep the
+   application away from other applications too, give it a network of its
+   own: [below](#a-network-of-its-own).)
 
    ```yaml
    services:
@@ -55,16 +57,21 @@ For the two services this stack was built for, see
    Trusting the whole `edge` subnet, or "all private ranges" (a common
    default), would let any other application on the host claim any client
    address. If a host changes the edge addressing in `.env`, use its values.
+   On a network of its own, Traefik's address there is the one in that host's
+   `compose.override.yaml`.
 
-5. **Point DNS at the host** (A, and AAAA when the host has IPv6). On the
-   first request for a new host name Traefik obtains a certificate through
-   TLS-ALPN-01 on port 443, so the name must already resolve to this host.
+5. **Point DNS at the host** (A, and AAAA when the host has IPv6). With the
+   wildcard overlay, names under the wildcard need nothing more. Without it,
+   Traefik obtains a certificate on the first request for a new host name,
+   through TLS-ALPN-01 on port 443, so the name must already resolve to this
+   host.
 
 ## What every router gets without asking
 
 From the entry points, so no router can turn them off:
 
-- HTTPS with a Let's Encrypt certificate for its host, TLS 1.2+ with AEAD
+- HTTPS with a Let's Encrypt certificate (the host's wildcard, or one of its
+  own), TLS 1.2+ with AEAD
   ciphers only, and no answer at all for unknown host names (strict SNI).
 - Port 80 redirecting permanently to HTTPS.
 - CrowdSec: banned addresses get 403, and every request is inspected by the
@@ -110,6 +117,34 @@ Define your own middlewares as labels on your container; they are then
 
 (`$$` is Compose's escape for a literal `$`.)
 
+## A network of its own
+
+Every application on `edge` can reach every other one there. To isolate one,
+the host gets a network shared by Traefik and that application alone, defined
+in the host's `compose.override.yaml` (start from
+[`compose.override.example.yaml`](../compose.override.example.yaml), which
+explains each setting). The application then joins that network instead of
+`edge` and tells Traefik to use it:
+
+```yaml
+services:
+  web:
+    networks: [default, edge-myapp]
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: edge-myapp # required: Traefik defaults to edge
+      traefik.http.routers.myapp.rule: Host(`app.example.com`)
+networks:
+  edge-myapp:
+    external: true
+```
+
+Everything else is unchanged: the entry points still apply TLS, CrowdSec and
+the edge headers, and clients' addresses still arrive in `X-Forwarded-For`,
+now from Traefik's fixed address on `edge-myapp`. The ingress stack must be up
+(with the override loaded) before the application starts, since it creates the
+network.
+
 ## Letting CrowdSec read the application's own log
 
 CrowdSec reads any container on the host that opts in by label, for example
@@ -129,8 +164,9 @@ is done.
 
 ## Checklist
 
-- [ ] Only the HTTP container is on `edge`; nothing publishes ports.
+- [ ] Only the HTTP container is on `edge` (or its own network, with
+      `traefik.docker.network`); nothing publishes ports.
 - [ ] Router, service and middleware names carry the application's prefix.
-- [ ] The application trusts `X-Forwarded-For` from Traefik's two addresses only.
+- [ ] The application trusts `X-Forwarded-For` from Traefik's address(es) on its network only.
 - [ ] DNS resolves to the host before the first request.
 - [ ] `curl -sI https://<host>` shows the certificate is valid and HSTS is set.

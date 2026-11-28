@@ -8,7 +8,7 @@ first start and kept in CrowdSec's data volume.
 
 | File | Needed by | Contents |
 | --- | --- | --- |
-| `cf_dns_api_token` | `overlays/acme-dns-cloudflare.yaml` | Cloudflare API token, Zone / DNS / Edit on the certificate's zone only |
+| `cf_dns_api_token` | `overlays/acme-dns-cloudflare.yaml` | Cloudflare API token with *Zone / Zone / Read* and *Zone / DNS / Edit*, limited to the certificate's zone and to the host's addresses (details in the overlay) |
 
 ## Ownership
 

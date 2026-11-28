@@ -78,6 +78,19 @@ jobs:
           AWS_REGION: us-east-1
           AWSLOGS_GROUP: /ingress/ci
 
+      - name: Per-host networks template
+        run: docker compose -f compose.yaml -f compose.override.example.yaml config --quiet
+
+      - name: Everything a host can combine, through COMPOSE_FILE
+        run: |
+          docker compose config --quiet
+          docker compose config --networks | grep -qx edge-example
+        env:
+          COMPOSE_FILE: compose.yaml:overlays/acme-dns-cloudflare.yaml:overlays/logging-awslogs.yaml:compose.override.example.yaml
+          ACME_DNS_DOMAIN: example.com
+          AWS_REGION: us-east-1
+          AWSLOGS_GROUP: /ingress/ci
+
       - name: Missing DOCKER_GID is an error
         run: "! env -u DOCKER_GID docker compose config --quiet"
 

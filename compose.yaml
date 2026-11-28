@@ -182,6 +182,11 @@ services:
       edge:
         ipv4_address: ${EDGE_TRAEFIK_IPV4:-172.30.255.2}
         ipv6_address: ${EDGE_TRAEFIK_IPV6:-fd27:5cba:a08c:1::2}
+        # Docker publishes ports through the network holding the default
+        # route. Without this, a per-host network with a route out (see
+        # compose.override.example.yaml) could take it, and IPv6 clients
+        # would reach Traefik through docker-proxy, from Docker's address.
+        gw_priority: 1
       # Fixed, because CrowdSec records a bouncer per source address and would
       # add a "traefik@<address>" entry every time this one changed.
       crowdsec:

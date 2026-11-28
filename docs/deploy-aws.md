@@ -14,8 +14,9 @@ and secrets sections are AWS-specific.
 | Input | Where it comes from |
 | --- | --- |
 | This repository at a release tag | `git clone --branch <tag>` at first boot. Tags are immutable ([github-repository-settings.md](github-repository-settings.md)). |
-| `.env` | Rendered by Terraform from non-secret variables, plus `DOCKER_GID` read on the host. |
-| Secrets | None for the base stack. The DNS-01 overlay's token comes from SSM Parameter Store, fetched by the instance role at boot, never through Terraform variables or user data. |
+| `.env` | Rendered by Terraform from non-secret variables (`ingress_env`), plus `DOCKER_GID` read on the host. |
+| Secrets | The wildcard overlay's Cloudflare token, from SSM Parameter Store (`cf_token_param`), fetched by the instance role at boot: never through Terraform variables or user data. None without the overlay. |
+| The host's own networks | Optional `compose.override.yaml`, kept per host in the Terraform repository and passed as `compose_override`; the template adds it to `COMPOSE_FILE`. |
 | Applications | Their own repositories and tags, started after the ingress. |
 
 What it produces: TCP 80 and 443 answered by Traefik on IPv4 and IPv6, the
@@ -98,9 +99,15 @@ resource "aws_vpc_security_group_egress_rule" "all" {
   client addresses). Not an ALB or CloudFront: they terminate HTTP, and
   CrowdSec would see their addresses instead of clients'
   ([operations.md](operations.md#putting-something-in-front-of-traefik)).
-- **Egress** is open: Traefik needs Let's Encrypt and plugins.traefik.io,
-  CrowdSec its hub and the community blocklist, the host Docker Hub and Ubuntu
-  mirrors. Restricting it by host name needs an egress proxy or firewall.
+- **Egress** is open: Traefik needs Let's Encrypt and plugins.traefik.io (with
+  the wildcard overlay also api.cloudflare.com, and DNS to 1.1.1.1 and 1.0.0.1
+  for propagation checks), CrowdSec its hub and the community blocklist, the
+  host Docker Hub and Ubuntu mirrors. Restricting it by host name needs an
+  egress proxy or firewall.
+- **Cloudflare token client-IP filter:** list the Elastic IP and the
+  instance's IPv6 address. Both are stable for the instance's life; a replaced
+  instance keeps the Elastic IP but gets a new IPv6 address unless you assign
+  a fixed one (`ipv6_addresses`) in Terraform.
 
 ## IAM
 
@@ -110,7 +117,7 @@ The instance role needs:
 - with `overlays/logging-awslogs.yaml`: `logs:CreateLogStream` and
   `logs:PutLogEvents` on the log group (create the group, with its retention,
   in Terraform);
-- with the DNS-01 overlay: `ssm:GetParameter` on that one parameter, and
+- with the wildcard overlay: `ssm:GetParameter` on that one parameter, and
   `kms:Decrypt` on its key if it is not the AWS-managed one.
 
 Nothing else. In particular, no `ec2:*`: the host does not manage itself.
@@ -134,10 +141,19 @@ replace the instance on a schedule.
 
 ## Two hosts today
 
-| Host | `.env` beyond `DOCKER_GID` | Applications |
-| --- | --- | --- |
-| authentik | `CROWDSEC_EXTRA_COLLECTIONS=firix/authentik` if authentik's log is opted in | authentik, with [`examples/authentik/`](../examples/authentik/compose.override.yaml) |
-| ip-valet | none | ip-valet, with [`examples/ip-valet/`](../examples/ip-valet/compose.override.yaml) |
+Both with the wildcard overlay:
+
+| Host | `ingress_env` | `compose_override` | Applications |
+| --- | --- | --- | --- |
+| authentik | `COMPOSE_FILE=compose.yaml:overlays/acme-dns-cloudflare.yaml`, `ACME_DNS_DOMAIN`, and `CROWDSEC_EXTRA_COLLECTIONS=firix/authentik` if authentik's log is opted in | none: authentik is alone on `edge` | authentik, with [`examples/authentik/`](../examples/authentik/compose.override.yaml) |
+| ip-valet | same `COMPOSE_FILE`, `ACME_DNS_DOMAIN` | none needed | ip-valet, with [`examples/ip-valet/`](../examples/ip-valet/compose.override.yaml) |
+
+ip-valet's detection hosts (`v4.ip.example.com`, `v6.ip.example.com`) sit two
+labels below `example.com`, outside its wildcard: they get certificates of their
+own through DNS-01, or a wildcard of their own with the router label shown in
+the overlay.
 
 Both run the same tag of this repository. A third host is another instance
-with its own `.env` and applications; nothing in the repository changes.
+with its own `ingress_env`, perhaps a `compose_override` for applications that
+should not share `edge`, and its applications; nothing in the repository
+changes.

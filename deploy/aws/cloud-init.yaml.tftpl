@@ -4,11 +4,21 @@
 #
 #   user_data = templatefile("$${path.module}/cloud-init.yaml.tftpl", {
 #     ingress_repo     = "https://github.com/PatrickH298/traefik-crowdsec.git"
-#     ingress_ref      = "v1.0.0"          # a release tag, never a branch
-#     ingress_env      = { COMPOSE_FILE = "compose.yaml:overlays/logging-awslogs.yaml",
-#                          AWS_REGION = "eu-central-1", AWSLOGS_GROUP = "/ingress/auth" }
-#     cf_token_param   = ""                # or an SSM SecureString name, for the DNS-01 overlay
+#     ingress_ref      = "v1.0.0"   # a release tag, never a branch
+#     # .env lines, no secrets
+#     ingress_env      = {
+#       COMPOSE_FILE    = "compose.yaml:overlays/acme-dns-cloudflare.yaml"
+#       ACME_DNS_DOMAIN = "example.com"
+#     }
+#     # SSM SecureString holding the Cloudflare token, for the wildcard
+#     # overlay; "" without it
+#     cf_token_param   = "/ingress/cloudflare-dns-token"
+#     # This host's compose.override.yaml (its own networks), or ""
+#     compose_override = file("$${path.module}/hosts/ip-valet/compose.override.yaml")
 #   })
+#
+# When both COMPOSE_FILE and compose_override are given, compose.override.yaml
+# is appended to COMPOSE_FILE here: Compose skips it otherwise.
 #
 # user_data is readable by anything that can call the EC2 API on this instance
 # or reach its metadata service: it carries no secrets. The one optional secret
@@ -41,8 +51,15 @@ write_files:
     permissions: "0600"
     content: |
 %{ for key, value in ingress_env ~}
-      ${key}=${value}
+      ${key}=${key == "COMPOSE_FILE" && compose_override != "" && !strcontains(value, "compose.override.yaml") ? format("%s:compose.override.yaml", value) : value}
 %{ endfor ~}
+%{ if compose_override != "" ~}
+  # This host's own networks, from Terraform.
+  - path: /opt/ingress.compose.override.yaml
+    permissions: "0644"
+    content: |
+      ${indent(6, compose_override)}
+%{ endif ~}
 
 runcmd:
   - systemctl enable --now docker
@@ -56,6 +73,9 @@ runcmd:
     } > .env
     chmod 0600 .env
     rm /opt/ingress.env
+    if [ -f /opt/ingress.compose.override.yaml ]; then
+      mv /opt/ingress.compose.override.yaml compose.override.yaml
+    fi
 %{ if cf_token_param != "" ~}
   - |
     set -eu

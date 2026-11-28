@@ -3,22 +3,28 @@
 #
 # Brings the stack up with the whoami example behind it and checks behaviour,
 # not just that containers start: redirects, TLS policy, header stripping,
-# WAF blocking, IP bans, log acquisition, socket proxy allowlists and the
-# container hardening. It changes nothing in the repository except a
-# git-ignored test certificate, removed on exit.
+# WAF blocking, IP bans, log acquisition, socket proxy allowlists, per-host
+# networks and the container hardening. It changes nothing in the repository
+# except a git-ignored test certificate, removed on exit.
+#
+# The stack is started with compose.override.example.yaml (an isolated
+# per-host network, with a second application on it) and ci/compose.test.yaml
+# (a network with a route out, to check Traefik's default route stays on edge).
 #
 # Needs Docker with compose, curl, openssl and jq. Run from anywhere:
 #   ci/smoke-test.sh
 # Variables:
-#   INGRESS_COMPOSE  command to run compose for the stack (default: docker compose)
+#   INGRESS_COMPOSE  command to run compose for the stack (default: docker compose
+#                    with compose.yaml, compose.override.example.yaml, ci/compose.test.yaml)
 #   KEEP_RUNNING=1   leave the stack up afterwards
 #   SKIP_IPV6=1      skip the IPv6 checks (for kernels without IPv6)
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-read -r -a ingress <<< "${INGRESS_COMPOSE:-docker compose}"
+read -r -a ingress <<< "${INGRESS_COMPOSE:-docker compose -f compose.yaml -f compose.override.example.yaml -f ci/compose.test.yaml}"
 app=(docker compose -f examples/whoami/compose.yaml)
 host=whoami.test
+iso_host=isolated.test # served from the per-host network edge-example
 certdir=traefik/dynamic/ci-test.local
 failures=0
 
@@ -37,7 +43,7 @@ check_not() { # check_not <description> <command...>: passes when the command fa
 c() {
   env -u HTTPS_PROXY -u https_proxy -u HTTP_PROXY -u http_proxy -u ALL_PROXY -u all_proxy \
     curl -sS --max-time 10 --resolve "$host:443:127.0.0.1" --resolve "$host:80:127.0.0.1" \
-    --cacert "$certdir/cert.pem" "$@"
+    --resolve "$iso_host:443:127.0.0.1" --cacert "$certdir/cert.pem" "$@"
 }
 status() { c -o /dev/null -w '%{http_code}' "$@" || true; }
 tls_alert() { # tls_alert <alert text> <openssl s_client options...>
@@ -56,6 +62,7 @@ cleanup() {
     "${ingress[@]}" logs --no-color --tail=80 || true
   fi
   if [ "${KEEP_RUNNING:-0}" != 1 ]; then
+    docker rm -f ci-isolated >/dev/null 2>&1 || true
     WHOAMI_HOST=$host "${app[@]}" down --volumes --remove-orphans >/dev/null 2>&1 || true
     "${ingress[@]}" down --volumes --remove-orphans >/dev/null 2>&1 || true
   fi
@@ -63,10 +70,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-log "test certificate for $host (Let's Encrypt cannot issue for .test)"
+log "test certificate for $host and $iso_host (Let's Encrypt cannot issue for .test)"
 mkdir -p "$certdir"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
-  -subj "/CN=$host" -addext "subjectAltName=DNS:$host" \
+  -subj "/CN=$host" -addext "subjectAltName=DNS:$host,DNS:$iso_host" \
   -keyout "$certdir/key.pem" -out "$certdir/cert.pem" 2>/dev/null
 chmod 0644 "$certdir/key.pem" # read by Traefik's uid in the container
 cat > "$certdir/certificate.yaml" <<'EOF'
@@ -196,6 +203,37 @@ check_not "Traefik cannot reach CrowdSec's socket proxy" in_traefik http://socke
 check_not "CrowdSec cannot reach Traefik's socket proxy" in_crowdsec http://socket-proxy-traefik:2375/_ping
 check_not "CrowdSec may not create containers" \
   in_crowdsec --post-data '{}' http://socket-proxy-crowdsec:2375/v1.44/containers/create
+
+log "per-host network (compose.override.example.yaml)"
+whoami_image=$(docker inspect -f '{{.Config.Image}}' "$(WHOAMI_HOST=$host "${app[@]}" ps -q whoami)")
+docker run -d --name ci-isolated --network edge-example \
+  --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+  --label traefik.enable=true \
+  --label traefik.docker.network=edge-example \
+  --label "traefik.http.routers.ci-isolated.rule=Host(\`$iso_host\`)" \
+  --label traefik.http.services.ci-isolated.loadbalancer.server.port=8080 \
+  "$whoami_image" --port 8080 >/dev/null
+for _ in $(seq 1 30); do
+  [ "$(status "https://$iso_host/")" = 200 ] && break
+  sleep 2
+done
+check "an application on edge-example is served through Traefik" test "$(status "https://$iso_host/")" = 200
+check "Traefik reaches it from its fixed address 172.30.253.2" \
+  grep -q '^RemoteAddr: 172\.30\.253\.2:' <<< "$(c "https://$iso_host/")"
+check "it still goes through CrowdSec (/.env blocked)" test "$(status "https://$iso_host/.env")" = 403
+iso_ip=$(docker inspect -f '{{index .NetworkSettings.Networks "edge-example" "IPAddress"}}' ci-isolated)
+traefik_image=$(docker inspect -f '{{.Config.Image}}' "$traefik_id") # has wget; whoami has no tools
+probe() { # probe <network>: fetch the isolated application from a throwaway container on <network>
+  docker run --rm --network "$1" --user 65532:65532 --read-only --cap-drop ALL \
+    --entrypoint wget "$traefik_image" -q -T 3 -O /dev/null "http://$iso_ip:8080/"
+}
+check "a container on edge-example reaches it (control for the next check)" probe edge-example
+check_not "containers on edge cannot reach it" probe edge
+edge_gateway=$(docker network inspect edge | jq -r '.[0].IPAM.Config[] | select(.Subnet | contains(":") | not) | .Gateway')
+default_route=$("${ingress[@]}" exec -T traefik ip route | grep '^default' || true)
+check "Traefik's default route, and so its published ports, stays on edge (via $edge_gateway)" \
+  grep -qF "default via $edge_gateway " <<< "$default_route"
+docker rm -f ci-isolated >/dev/null
 
 log "container hardening"
 for svc in traefik crowdsec socket-proxy-traefik socket-proxy-crowdsec; do

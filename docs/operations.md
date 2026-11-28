@@ -15,9 +15,17 @@ Commands run from the repository checkout on the host. `docker compose` finds
 4. **Checkout:** clone this repository and check out a release tag.
 5. **`.env`:** `cp .env.example .env`, set `DOCKER_GID`
    (`getent group docker | cut -d: -f3`), and anything else this host needs.
-6. **Start:** `docker compose up -d --wait`. The first start takes a minute
+6. **Wildcard certificate** (recommended): in `.env`, add
+   `overlays/acme-dns-cloudflare.yaml` to `COMPOSE_FILE` and set
+   `ACME_DNS_DOMAIN`; put the Cloudflare token in `secrets/cf_dns_api_token`
+   ([secrets/README.md](../secrets/README.md); the overlay's header says which
+   permissions the token needs).
+7. **Own networks**, if the host has any: `cp compose.override.example.yaml
+   compose.override.yaml` and edit it. With `COMPOSE_FILE` set, list
+   `compose.override.yaml` last in it, or Compose ignores the file.
+8. **Start:** `docker compose up -d --wait`. The first start takes a minute
    or two while CrowdSec installs its collections.
-7. **Applications:** start them from their own projects
+9. **Applications:** start them from their own projects
    ([adding-a-service.md](adding-a-service.md)), then verify as below.
 
 ## Verifying
@@ -27,6 +35,13 @@ docker compose ps
 ```
 
 All four services `healthy`, `volume-init` exited with 0.
+
+```bash
+docker compose config --networks
+```
+
+Lists `edge` and this host's own networks: if one from `compose.override.yaml`
+is missing, `COMPOSE_FILE` does not list the file.
 
 ```bash
 docker compose exec crowdsec cscli bouncers list
@@ -150,6 +165,27 @@ instance at app.crowdsec.net.
 Traefik builds its internal redirect router before the file provider has
 loaded; it is rebuilt with the middleware a moment later.
 
+## Host-specific networks
+
+`compose.override.yaml` (git-ignored, one per host) adds networks Traefik
+joins, typically one per application that should not share `edge` with the
+others. [`compose.override.example.yaml`](../compose.override.example.yaml)
+is the template and explains each setting; the application side is in
+[adding-a-service.md](adding-a-service.md#a-network-of-its-own).
+
+- Compose loads it on its own only while `COMPOSE_FILE` is unset. Once `.env`
+  sets `COMPOSE_FILE` (for an overlay), list it last there:
+  `COMPOSE_FILE=compose.yaml:overlays/acme-dns-cloudflare.yaml:compose.override.yaml`.
+- After editing it, `docker compose up -d --wait` attaches Traefik to new
+  networks; it restarts Traefik.
+- Removing a network from the file detaches Traefik on the next `up`; the
+  network itself stays until `docker network rm <name>`, which Docker refuses
+  while an application is still attached.
+- Traefik's default route stays on `edge` whatever is added
+  (`gw_priority` in `compose.yaml`), so ports 80 and 443, and the client
+  addresses CrowdSec sees, are unaffected. CI checks this with a network that
+  would otherwise take the route.
+
 ## Host-specific Traefik configuration
 
 For what labels cannot express (a route to something that is not a container
@@ -217,10 +253,11 @@ connection is the client's.
 
 | Symptom | Likely cause |
 | --- | --- |
-| TLS error / connection reset for a host | No certificate yet: DNS does not point here, port 443 is closed to Let's Encrypt, or the name is new and issuance failed. `docker compose logs traefik \| grep -i acme`. |
+| TLS error / connection reset for a host | No certificate for that name. With the wildcard overlay: the token lacks *Zone / Zone / Read* or *Zone / DNS / Edit*, is limited to other addresses, or the name is two levels below the wildcard. Without it: DNS does not point here, or port 443 is closed to Let's Encrypt. `docker compose logs traefik \| grep -i acme`. |
 | 404 | No router matches: `traefik.enable` missing, a typo in `Host(...)`, or the container is not running. |
 | 502 or 504 | Router found, container unreachable: not on `edge`, wrong port label, or the application is down. |
 | 403 everywhere | You are banned (`cscli decisions list`), CrowdSec has been unreachable for over 5 minutes, or the bouncer key does not match. |
 | 403 on one request type | AppSec blocked it: `cscli metrics show appsec-rule`. |
 | `DOCKER_GID` error from compose | `.env` is missing or does not set it. |
-| Pool overlaps with other one on this address space | Another Docker network uses `172.30.255.0/24` or `172.30.254.0/28`: change the addressing block in `.env`. |
+| Pool overlaps with other one on this address space | Another Docker network uses `172.30.255.0/24`, `172.30.254.0/28` or a subnet from `compose.override.yaml`: change the addressing block in `.env`, or the override. |
+| An application on its own network gets 502 or 504 | Its `traefik.docker.network` label is missing, so Traefik tries `edge`; or the network is missing from Traefik (`docker compose config --networks`). |

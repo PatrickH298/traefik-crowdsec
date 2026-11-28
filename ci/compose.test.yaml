@@ -1,0 +1,14 @@
+# CI only: loaded by ci/smoke-test.sh after compose.override.example.yaml.
+#
+# A per-host network with a route out, named to sort before "edge", attached
+# to Traefik. Without gw_priority on edge, Docker would give it Traefik's
+# default route and publish ports 80 and 443 through it; the smoke test checks
+# the default route stays on edge.
+services:
+  traefik:
+    networks:
+      aaa-ci-route-out: {}
+
+networks:
+  aaa-ci-route-out:
+    name: aaa-ci-route-out
