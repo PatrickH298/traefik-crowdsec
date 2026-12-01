@@ -26,7 +26,7 @@ change later.
 | Pull Requests | Allow squash merging | on, default message *Pull request title and description* | GitHub signs the squash commit, which the ruleset requires. |
 | Pull Requests | Allow rebase merging | off | GitHub cannot sign rebased commits. |
 | Pull Requests | Always suggest updating pull request branches | on | The ruleset requires branches to be up to date. |
-| Pull Requests | Allow auto-merge | on | Renovate merges patch and digest updates once checks pass. |
+| Pull Requests | Allow auto-merge | on | Renovate merges CI tooling updates once checks pass. Image and plugin updates wait for your review. |
 | Pull Requests | Automatically delete head branches | on | No stale branches. |
 | Releases | Enable release immutability | on | A published release (and its tag) can no longer be changed. Hosts deploy tags. |
 
@@ -96,10 +96,11 @@ What it then does:
 - pins and updates image tags and digests in the compose files, the plugin
   version in `compose.yaml`, the action SHAs in workflows and the lint tools;
 - waits 3 days after a release before proposing it;
-- merges patch and digest updates by itself once the required checks pass;
-  minor updates wait for your review; major updates are proposed only after
-  you tick them on the Dependency Dashboard issue;
-- never merges plugin updates by itself: the plugin runs inside the proxy.
+- never merges an image or plugin update by itself: each waits for your
+  review, and major updates are proposed only after you tick them on the
+  Dependency Dashboard issue;
+- merges CI tooling updates (action SHAs, lint tools) by itself once the
+  required checks pass: they cannot change a host.
 
 Merging here changes no host. A host picks an update up when you deploy it
 (see [operations.md](operations.md#updating)).
