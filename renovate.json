@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "Images are pinned by tag and digest; Renovate keeps both current. Patch and digest updates merge themselves once CI passes, minor updates wait for a review, major updates for approval on the dependency dashboard.",
+  "description": "Images are pinned by tag and digest; Renovate keeps both current. No image or plugin update merges itself: each waits for a review, and major updates for approval on the dependency dashboard first. CI-only tooling (GitHub Actions, the lint tools) merges itself once CI passes.",
   "extends": [
     "config:best-practices"
   ],
@@ -29,11 +29,6 @@
   ],
   "packageRules": [
     {
-      "description": "Patch, digest and pin updates merge themselves once the required checks pass",
-      "matchUpdateTypes": ["patch", "digest", "pin", "pinDigest"],
-      "automerge": true
-    },
-    {
       "description": "Major updates are only proposed once approved on the dependency dashboard",
       "matchUpdateTypes": ["major"],
       "dependencyDashboardApproval": true
@@ -44,11 +39,6 @@
       "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest"],
       "groupName": "CI tooling",
       "automerge": true
-    },
-    {
-      "description": "The Traefik plugin runs inside the proxy: always review its updates",
-      "matchPackageNames": ["github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin"],
-      "automerge": false
     }
   ]
 }
