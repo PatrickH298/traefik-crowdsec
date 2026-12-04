@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "Images are pinned by tag and digest; Renovate keeps both current. No image or plugin update merges itself: each waits for a review, and major updates for approval on the dependency dashboard first. CI-only tooling (GitHub Actions, the lint tools) merges itself once CI passes.",
+  "description": "Images are pinned by tag and digest; Renovate keeps both current. No image or plugin update merges itself: each waits for a review, and major updates for approval on the dependency dashboard first. CI-only tooling (GitHub Actions, the lint tools) merges itself once CI passes. Updates wait 3 days after their release; an image from a registry that gives no release date (any but Docker Hub) is proposed at once rather than held back for good.",
   "extends": [
     "config:best-practices"
   ],
@@ -9,6 +9,7 @@
   },
   "labels": ["dependencies"],
   "minimumReleaseAge": "3 days",
+  "minimumReleaseAgeBehaviour": "timestamp-optional",
   "internalChecksFilter": "strict",
   "rebaseWhen": "behind-base-branch",
   "pip_requirements": {

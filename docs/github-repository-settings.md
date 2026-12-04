@@ -95,7 +95,10 @@ What it then does:
 
 - pins and updates image tags and digests in the compose files, the plugin
   version in `compose.yaml`, the action SHAs in workflows and the lint tools;
-- waits 3 days after a release before proposing it;
+- waits 3 days after a release before proposing it, when the registry gives
+  a release date, as Docker Hub does; an image from a registry that gives
+  none, such as GHCR, is proposed at once instead of held back for good
+  (`minimumReleaseAgeBehaviour` in `renovate.json`);
 - never merges an image or plugin update by itself: each waits for your
   review, and major updates are proposed only after you tick them on the
   Dependency Dashboard issue;
