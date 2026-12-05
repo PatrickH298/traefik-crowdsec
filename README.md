@@ -38,7 +38,9 @@ untracked: `.env`, and `compose.override.yaml` for a host's own networks.
 - **CrowdSec on every router, no opt-out**: IP decisions (local scenarios plus
   the community blocklist) and request-time WAF inspection, on both ports.
   CrowdSec reads Traefik's access log through the Docker API: no log file, no
-  shared volume, no logrotate.
+  shared volume, no logrotate. Applications can opt their own logs in, per
+  host: authentik's failed sign-ins through an
+  [overlay](overlays/crowdsec-authentik.yaml).
 - **Clients cannot lie about themselves**: forwarded headers, vendor
   client-address headers, scheme hints, path overrides and aliasing header
   names are stripped; applications trust Traefik's fixed addresses.
@@ -103,7 +105,7 @@ starting with [examples/whoami](examples/whoami/compose.yaml).
 | `overlays/` | Optional features, enabled per host through `COMPOSE_FILE` in `.env` |
 | `traefik/dynamic/` | TLS options (including the per-host mTLS ones) and middlewares, bind-mounted read-only and hot-reloaded |
 | `traefik/client-ca/` | Per-host CA certificates for mTLS endpoints (git-ignored) |
-| `crowdsec/` | Acquisition (Docker logs, AppSec listener) and config overrides, bind-mounted read-only |
+| `crowdsec/` | Acquisition (Docker logs, AppSec listener), config overrides, and hub items vendored for overlays (`crowdsec/authentik/`), bind-mounted read-only |
 | `secrets/` | Per-host secret files for overlays (git-ignored) |
 | `examples/` | Applications behind the ingress |
 | `deploy/aws/` | cloud-init template for Terraform |

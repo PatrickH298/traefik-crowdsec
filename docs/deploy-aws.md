@@ -146,7 +146,7 @@ Both with the wildcard overlay:
 
 | Host | `ingress_env` | `compose_override` | `mtls_client_cas` | Applications |
 | --- | --- | --- | --- | --- |
-| authentik | `COMPOSE_FILE=compose.yaml:overlays/acme-dns-cloudflare.yaml`, `ACME_DNS_DOMAIN`, and `CROWDSEC_EXTRA_COLLECTIONS=firix/authentik` if authentik's log is opted in | none: authentik is alone on `edge` | none | authentik, with [`examples/authentik/`](../examples/authentik/compose.override.yaml) |
+| authentik | `COMPOSE_FILE=compose.yaml:overlays/acme-dns-cloudflare.yaml`, `ACME_DNS_DOMAIN`, plus `overlays/crowdsec-authentik.yaml` in `COMPOSE_FILE` when authentik's log is opted in | none: authentik is alone on `edge` | none | authentik, with [`examples/authentik/`](../examples/authentik/compose.override.yaml) |
 | ip-valet | same `COMPOSE_FILE`, `ACME_DNS_DOMAIN` | none needed | `{ ipvalet = file(...) }`: the API is mTLS only | ip-valet, with [`examples/ip-valet/`](../examples/ip-valet/compose.override.yaml) |
 
 ip-valet's detection hosts (`v4.ip.example.com`, `v6.ip.example.com`) sit two

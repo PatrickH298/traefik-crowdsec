@@ -3,27 +3,30 @@
 #
 # Brings the stack up with the whoami example behind it and checks behaviour,
 # not just that containers start: redirects, TLS policy, header stripping,
-# WAF blocking, IP bans, log acquisition, socket proxy allowlists, per-host
-# networks, a client-certificate (mTLS) endpoint and the container hardening.
+# WAF blocking, IP bans, log acquisition, authentik brute-force bans, socket
+# proxy allowlists, per-host networks, a client-certificate (mTLS) endpoint
+# and the container hardening.
 # It changes nothing in the repository except git-ignored test certificates,
 # removed on exit.
 #
-# The stack is started with compose.override.example.yaml (an isolated
-# per-host network, with a second application on it) and ci/compose.test.yaml
-# (a network with a route out, to check Traefik's default route stays on edge),
-# and with MTLS_CLIENT_CAS=ci-test and a test CA in traefik/client-ca/.
+# The stack is started with overlays/crowdsec-authentik.yaml,
+# compose.override.example.yaml (an isolated per-host network, with a second
+# application on it) and ci/compose.test.yaml (a network with a route out, to
+# check Traefik's default route stays on edge), and with
+# MTLS_CLIENT_CAS=ci-test and a test CA in traefik/client-ca/.
 #
 # Needs Docker with compose, curl, openssl and jq. Run from anywhere:
 #   ci/smoke-test.sh
 # Variables:
 #   INGRESS_COMPOSE  command to run compose for the stack (default: docker compose
-#                    with compose.yaml, compose.override.example.yaml, ci/compose.test.yaml)
+#                    with compose.yaml, overlays/crowdsec-authentik.yaml,
+#                    compose.override.example.yaml, ci/compose.test.yaml)
 #   KEEP_RUNNING=1   leave the stack up afterwards
 #   SKIP_IPV6=1      skip the IPv6 checks (for kernels without IPv6)
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-read -r -a ingress <<< "${INGRESS_COMPOSE:-docker compose -f compose.yaml -f compose.override.example.yaml -f ci/compose.test.yaml}"
+read -r -a ingress <<< "${INGRESS_COMPOSE:-docker compose -f compose.yaml -f overlays/crowdsec-authentik.yaml -f compose.override.example.yaml -f ci/compose.test.yaml}"
 app=(docker compose -f examples/whoami/compose.yaml)
 host=whoami.test
 iso_host=isolated.test # served from the per-host network edge-example
@@ -69,7 +72,7 @@ cleanup() {
     "${ingress[@]}" logs --no-color --tail=80 || true
   fi
   if [ "${KEEP_RUNNING:-0}" != 1 ]; then
-    docker rm -f ci-isolated ci-mtls >/dev/null 2>&1 || true
+    docker rm -f ci-isolated ci-mtls ci-authentik-log ci-other-log >/dev/null 2>&1 || true
     WHOAMI_HOST=$host "${app[@]}" down --volumes --remove-orphans >/dev/null 2>&1 || true
     "${ingress[@]}" down --volumes --remove-orphans >/dev/null 2>&1 || true
   fi
@@ -209,6 +212,58 @@ for _ in $(seq 1 30); do
   sleep 2
 done
 check "address is served again once the decision is deleted" test "$unbanned" = yes
+
+log "authentik brute-force bans (overlays/crowdsec-authentik.yaml)"
+check "the overlay's parser is loaded (firix/authentik-logs)" \
+  jq -e '[.parsers[] | select(.name == "firix/authentik-logs" and (.status | test("enabled")))] | length == 1' \
+  <<< "$(cscli parsers list -o json)"
+check "the overlay's scenarios are loaded (firix/authentik-bf)" \
+  jq -e '[.scenarios[] | select(.name == "firix/authentik-bf" and (.status | test("enabled")))] | length == 1' \
+  <<< "$(cscli scenarios list -o json)"
+# Six failed sign-ins as authentik's server logs them (authentik 2026.11), from
+# a container that opts in by label the way authentik's does, and the same
+# lines from a container labelled as any other application. CrowdSec reads
+# both through the Docker API; only the first may lead to a ban.
+authentik_failure() { # authentik_failure <client address> <username>
+  printf '{"action":"login_failed","client_ip":"%s","context":{"username":"%s"},"event":"Created Event","level":"info","logger":"authentik.events.models","timestamp":"%s"}' \
+    "$1" "$2" "$(date -u +%Y-%m-%dT%H:%M:%S.%6N)"
+}
+log_container() { # log_container <name> <crowdsec.labels.type> <client address>
+  local lines=() i
+  for i in 1 2 3 4 5 6; do lines+=("$(authentik_failure "$3" "smoke-$i")"); done
+  # Waits a moment so CrowdSec is attached before the lines are written.
+  docker run -d --name "$1" --network none \
+    --user 65532:65532 --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    --label crowdsec.enable=true --label "crowdsec.labels.type=$2" \
+    --entrypoint /bin/sh "$(docker inspect -f '{{.Config.Image}}' "$("${ingress[@]}" ps -q traefik)")" \
+    -c 'sleep 3; for line in "$@"; do echo "$line"; done; sleep 120' sh "${lines[@]}" >/dev/null
+}
+attacker=203.0.113.77 # documentation range: never on any allowlist
+bystander=203.0.113.88
+log_container ci-authentik-log authentik "$attacker"
+log_container ci-other-log another-app "$bystander"
+banned=no
+for _ in $(seq 1 30); do
+  cscli decisions list --ip "$attacker" -o json | jq -e 'length > 0' >/dev/null 2>&1 && { banned=yes; break; }
+  sleep 2
+done
+check "six failed sign-ins in authentik's log get the client banned" test "$banned" = yes
+check "the ban comes from firix/authentik-bf" \
+  jq -e '[.[].decisions[] | select(.scenario | startswith("firix/authentik-bf"))] | length > 0' \
+  <<< "$(cscli decisions list --ip "$attacker" -o json)"
+# Only once CrowdSec has read all six lines can "no ban" mean anything.
+other_lines='{}'
+for _ in $(seq 1 30); do
+  other_lines=$(cscli metrics show acquisition -o json 2>/dev/null | jq -c '.acquisition["docker:/ci-other-log"] // {}')
+  jq -e '(.reads // 0) >= 6' <<< "$other_lines" >/dev/null && break
+  sleep 2
+done
+check "the same lines from another application are read ($other_lines)" jq -e '(.reads // 0) >= 6' <<< "$other_lines"
+check "but none is parsed" jq -e '(.parsed // 0) == 0' <<< "$other_lines"
+check_not "and nobody is banned for them" \
+  jq -e 'length > 0' <<< "$(cscli decisions list --ip "$bystander" -o json)"
+cscli decisions delete --ip "$attacker" >/dev/null || true
+docker rm -f ci-authentik-log ci-other-log >/dev/null
 
 log "recreating Traefik keeps one bouncer identity"
 "${ingress[@]}" up -d --wait --force-recreate --no-deps traefik >/dev/null 2>&1

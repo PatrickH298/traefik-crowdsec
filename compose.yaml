@@ -239,7 +239,8 @@ services:
         condition: service_healthy
     environment:
       # Installed (and upgraded) on every start. Add a host's own with
-      # CROWDSEC_EXTRA_COLLECTIONS, for example firix/authentik.
+      # CROWDSEC_EXTRA_COLLECTIONS; authentik's comes vendored through
+      # overlays/crowdsec-authentik.yaml instead.
       COLLECTIONS: >-
         crowdsecurity/traefik
         crowdsecurity/appsec-virtual-patching
