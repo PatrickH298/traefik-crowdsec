@@ -174,11 +174,23 @@ failed logins for authentik:
       crowdsec.labels.type: authentik
 ```
 
-The parser for that type must be installed: add its collection to
-`CROWDSEC_EXTRA_COLLECTIONS` in the ingress stack's `.env`
-(`firix/authentik` here) and run `docker compose up -d` there. Bans then use
-the client address the application logs, which is only right if step 4 above
-is done.
+The parser for that type must be loaded on that host, and nowhere else needs
+it. Bans then use the client address the application logs, which is only
+right if step 4 above is done. Either way, the parser reads only containers
+labelled with its type, so other applications on the host are unaffected.
+
+- **authentik**: add [`overlays/crowdsec-authentik.yaml`](../overlays/crowdsec-authentik.yaml)
+  to `COMPOSE_FILE` in the ingress stack's `.env` and run
+  `docker compose up -d --wait` there. It loads the hub collection
+  `firix/authentik`, vendored and pinned in
+  [`crowdsec/authentik/`](../crowdsec/authentik/README.md), not installed
+  from the hub at every start.
+- **Anything else**: add its hub collection to `CROWDSEC_EXTRA_COLLECTIONS` in
+  the ingress stack's `.env`. The image installs and upgrades it at every
+  start, and stops before CrowdSec runs if it cannot, so a community
+  collection that disappears from the hub takes the host's CrowdSec down
+  with it (and every site, five minutes later). For one you depend on,
+  vendor it in an overlay like authentik's.
 
 ## Checklist
 

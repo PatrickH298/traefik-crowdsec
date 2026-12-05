@@ -1,9 +1,12 @@
 extends: default
 
-# A Go template rendered by Traefik, not YAML until then; the smoke test
-# exercises it.
+# traefik/dynamic/mtls.yaml: a Go template rendered by Traefik, not YAML until
+# then; the smoke test exercises it.
+# crowdsec/authentik/: vendored from the CrowdSec hub and kept byte for byte
+# (SHA256SUMS there).
 ignore: |
   traefik/dynamic/mtls.yaml
+  crowdsec/authentik/
 
 rules:
   document-start: disable

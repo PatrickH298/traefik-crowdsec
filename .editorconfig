@@ -10,3 +10,8 @@ indent_size = 2
 
 [*.md]
 trim_trailing_whitespace = false
+
+# Vendored from the CrowdSec hub, byte for byte (crowdsec/authentik/SHA256SUMS).
+[crowdsec/authentik/*.yaml]
+trim_trailing_whitespace = false
+insert_final_newline = unset

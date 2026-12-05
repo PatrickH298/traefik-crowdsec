@@ -5,7 +5,9 @@
 #   crowdsec.enable=true
 #   crowdsec.labels.type=<parser type>
 # Traefik carries type traefik (compose.yaml). Another service on the host can
-# opt in the same way, with its collection added to CROWDSEC_EXTRA_COLLECTIONS.
+# opt in the same way, with its parser loaded on that host: through an
+# overlay (authentik: overlays/crowdsec-authentik.yaml) or its collection in
+# CROWDSEC_EXTRA_COLLECTIONS (docs/adding-a-service.md).
 source: docker
 docker_host: tcp://socket-proxy-crowdsec:2375
 use_container_labels: true

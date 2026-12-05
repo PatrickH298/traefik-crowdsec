@@ -51,6 +51,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
+      - name: Vendored CrowdSec items are unmodified (crowdsec/authentik/SHA256SUMS)
+        working-directory: crowdsec/authentik
+        run: sha256sum --check --strict SHA256SUMS
+
   compose:
     name: Compose config
     runs-on: ubuntu-24.04
@@ -78,6 +82,9 @@ jobs:
           AWS_REGION: us-east-1
           AWSLOGS_GROUP: /ingress/ci
 
+      - name: CrowdSec authentik overlay
+        run: docker compose -f compose.yaml -f overlays/crowdsec-authentik.yaml config --quiet
+
       - name: Per-host networks template
         run: docker compose -f compose.yaml -f compose.override.example.yaml config --quiet
 
@@ -86,7 +93,8 @@ jobs:
           docker compose config --quiet
           docker compose config --networks | grep -qx edge-example
         env:
-          COMPOSE_FILE: compose.yaml:overlays/acme-dns-cloudflare.yaml:overlays/logging-awslogs.yaml:compose.override.example.yaml
+          # yamllint disable-line rule:line-length
+          COMPOSE_FILE: compose.yaml:overlays/acme-dns-cloudflare.yaml:overlays/logging-awslogs.yaml:overlays/crowdsec-authentik.yaml:compose.override.example.yaml
           ACME_DNS_DOMAIN: example.com
           AWS_REGION: us-east-1
           AWSLOGS_GROUP: /ingress/ci

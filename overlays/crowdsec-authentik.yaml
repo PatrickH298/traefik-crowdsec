@@ -1,0 +1,45 @@
+# Overlay: CrowdSec bans addresses that keep failing to sign in to authentik.
+#
+# For a host that runs authentik behind this ingress. Other hosts leave it
+# out and are unaffected; even where it is loaded, it only reads containers
+# labelled crowdsec.labels.type=authentik.
+#
+# Adds the parser and scenarios of the CrowdSec hub collection firix/authentik,
+# vendored and pinned in crowdsec/authentik/ (README.md there: source,
+# version, digests, how to update), instead of installing the collection from
+# the hub at every start. A hub item that disappeared or changed could
+# otherwise stop CrowdSec from starting, and with it every site on the host
+# after five minutes (docs/operations.md, "How it fails").
+#
+# Turn it on in .env, alongside any other overlays:
+#   COMPOSE_FILE=compose.yaml:overlays/crowdsec-authentik.yaml
+# Do not also put firix/authentik in CROWDSEC_EXTRA_COLLECTIONS: one
+# mechanism or the other, never both.
+#
+# authentik's side: its server container opts in with the labels
+#   crowdsec.enable: "true"
+#   crowdsec.labels.type: authentik
+# and trusts X-Forwarded-For from Traefik's addresses only, so the address it
+# logs, and CrowdSec bans, is the client's (docs/adding-a-service.md).
+#
+# What gets banned, for CrowdSec's default 4 hours, on every router of this
+# host: an address with more than 5 failed sign-ins or unknown usernames in
+# quick succession (5 leak out every 100 seconds), or one trying more than 5
+# different usernames within about 5 minutes. Allowlist your own addresses
+# (docs/operations.md, "CrowdSec day to day").
+#
+# Removing the overlay later leaves two empty files in the crowdsec-config
+# volume where the mounts were; CrowdSec loads them as empty and carries on.
+services:
+  crowdsec:
+    volumes:
+      # Single read-only files, under names the image's own files do not use:
+      # its first-start copy into /etc/crowdsec never touches them.
+      - type: bind
+        source: ./crowdsec/authentik/authentik-logs.yaml
+        target: /etc/crowdsec/parsers/s01-parse/firix-authentik-logs.yaml
+        read_only: true
+      - type: bind
+        source: ./crowdsec/authentik/authentik-bf.yaml
+        target: /etc/crowdsec/scenarios/firix-authentik-bf.yaml
+        read_only: true
