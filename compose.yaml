@@ -157,7 +157,7 @@ services:
       # Middleware settings: traefik/dynamic/crowdsec.yaml
       TRAEFIK_EXPERIMENTAL_PLUGINS_CROWDSEC_MODULENAME: github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin
       # renovate: datasource=go depName=github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin
-      TRAEFIK_EXPERIMENTAL_PLUGINS_CROWDSEC_VERSION: v1.8.2
+      TRAEFIK_EXPERIMENTAL_PLUGINS_CROWDSEC_VERSION: v1.8.4
 
       # --- not static configuration ------------------------------------------
       # Read by traefik/dynamic/mtls.yaml: one client-certificate TLS option
